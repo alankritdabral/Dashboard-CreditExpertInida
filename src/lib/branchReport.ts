@@ -28,7 +28,7 @@ export async function buildBranchReport(now = new Date()) {
   const groups = new Map<string, BranchGroup>();
   for (const u of users as any[]) {
     const email = String(u.email || "").toLowerCase().trim();
-    if (!email || u.role === "admin" || seen.has(email)) continue;
+    if (!email || u.role === "admin" || u.status !== "Active" || seen.has(email)) continue;
     seen.add(email);
     const branch = String(u.branch || "Online").trim();
     const key = branch.toLowerCase();
