@@ -59,6 +59,9 @@ import {
   KNOWN_TEMPLATE_REQUIREMENTS,
   VariableSlotConfig,
   VARIABLE_SOURCE_OPTIONS,
+  COLUMN_TREAT_AS_OPTIONS,
+  COLUMN_TREAT_AS_AMOUNTS,
+  ColumnTreatAs,
   VARIABLE_PRESETS,
   EmiCalculationResult,
   PhoneFormatOption,
@@ -255,15 +258,16 @@ export default function ExcelEmiCampaign({
   const autoDetectColumns = (columns: string[]) => {
     const cleanStr = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-    const findCol = (exactList: string[], partialList: string[]) => {
+    const findCol = (exactList: string[], partialList: string[], skipDates = false) => {
+      const pool = skipDates ? columns.filter((c) => !/date|(^|[^a-z])dt([^a-z]|$)/i.test(c)) : columns;
       // 1. Exact clean match
       for (const pattern of exactList) {
-        const found = columns.find((c) => cleanStr(c) === pattern);
+        const found = pool.find((c) => cleanStr(c) === pattern);
         if (found) return found;
       }
       // 2. Partial includes match
       for (const pattern of partialList) {
-        const found = columns.find((c) => cleanStr(c).includes(pattern));
+        const found = pool.find((c) => cleanStr(c).includes(pattern));
         if (found) return found;
       }
       return "";
@@ -312,7 +316,8 @@ export default function ExcelEmiCampaign({
         "netdisbursed",
         "principalamt",
       ],
-      ["disburs", "loanamt", "amount", "sanction", "principal", "balance", "pos", "outstanding"]
+      ["sanctionamount", "sanction", "disbursamount", "loanamt", "amount", "disburs", "principal", "balance", "pos", "outstanding"],
+      true
     );
 
     const detectedTenure = findCol(
@@ -3022,6 +3027,22 @@ export default function ExcelEmiCampaign({
                                       </option>
                                     ))}
                                   </select>
+                                  <span className="text-xs text-[#737373]">Treat as:</span>
+                                  <select
+                                    value={slot.customColumnTreatAs ?? "as_is"}
+                                    onChange={(e) =>
+                                      updateVariableSlot(idx, {
+                                        customColumnTreatAs: e.target.value as ColumnTreatAs,
+                                      })
+                                    }
+                                    className="max-sm:min-h-11 bg-white border border-[#D4D4D4] rounded-xl px-3 py-1.5 max-sm:text-base text-xs text-[#2E2E2E] focus:outline-none focus:border-[#FF5A00] shadow-sm"
+                                  >
+                                    {COLUMN_TREAT_AS_OPTIONS.map((o) => (
+                                      <option key={o.value} value={o.value}>
+                                        {o.label}
+                                      </option>
+                                    ))}
+                                  </select>
                                 </div>
                               )}
 
@@ -3029,7 +3050,9 @@ export default function ExcelEmiCampaign({
                                 slot.sourceType === "new_emi" ||
                                 slot.sourceType === "emi_diff" ||
                                 slot.sourceType === "total_savings" ||
-                                slot.sourceType === "total_amount") && (
+                                slot.sourceType === "total_amount" ||
+                                (slot.sourceType === "custom_column" &&
+                                  COLUMN_TREAT_AS_AMOUNTS.includes(slot.customColumnTreatAs ?? "as_is"))) && (
                                   <div className="flex flex-wrap items-center gap-3">
                                     <label className="flex items-center gap-1.5 text-xs text-[#575757] cursor-pointer">
                                       <input

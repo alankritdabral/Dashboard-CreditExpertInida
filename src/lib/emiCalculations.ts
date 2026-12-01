@@ -546,12 +546,46 @@ export type VariableSourceType =
   | "custom_column"
   | "custom_text";
 
+export type ColumnTreatAs =
+  | "as_is"
+  | "name"
+  | "current_emi"
+  | "new_emi"
+  | "emi_diff"
+  | "total_savings"
+  | "total_amount"
+  | "tenure"
+  | "roi";
+
+export const COLUMN_TREAT_AS_OPTIONS: { value: ColumnTreatAs; label: string }[] = [
+  { value: "as_is", label: "As-is (plain text)" },
+  { value: "name", label: "Customer Name" },
+  { value: "current_emi", label: "Current Monthly EMI" },
+  { value: "new_emi", label: "New Monthly EMI" },
+  { value: "emi_diff", label: "Monthly EMI Savings" },
+  { value: "total_savings", label: "Total Savings" },
+  { value: "total_amount", label: "Total Loan Amount" },
+  { value: "tenure", label: "Tenure (months)" },
+  { value: "roi", label: "ROI (%)" },
+];
+
+/** Treat-as options that are money amounts (get Indian numbering / ₹ options). */
+export const COLUMN_TREAT_AS_AMOUNTS: ColumnTreatAs[] = [
+  "current_emi",
+  "new_emi",
+  "emi_diff",
+  "total_savings",
+  "total_amount",
+];
+
 export interface VariableSlotConfig {
   id: string;
   sourceType: VariableSourceType;
   mode?: "select" | "custom" | "difference";
   customText?: string;
   customColumnName?: string;
+  /** How a "Raw Excel Column" value is treated before it goes into the message. */
+  customColumnTreatAs?: ColumnTreatAs;
   staticValue?: string;
   formatAsCurrency?: boolean;
   includeRupeeSymbol?: boolean;
@@ -836,8 +870,19 @@ export function resolveVariableValue(
     case "static_text":
       return String(slot.staticValue ?? "").trim();
 
-    case "custom_column":
-      return cleanHyperlinkText(slot.customColumnName ? row[slot.customColumnName] : "");
+    case "custom_column": {
+      const rawVal = cleanHyperlinkText(slot.customColumnName ? row[slot.customColumnName] : "");
+      const treat = slot.customColumnTreatAs ?? "as_is";
+      if (treat === "as_is" || !rawVal) return rawVal;
+      if (treat === "name") {
+        return rawVal.replace(/\s+/g, " ").trim().toLowerCase().replace(/(^|[\s.'-])([a-z])/g, (_, a, b) => a + b.toUpperCase());
+      }
+      const num = parseFloat(rawVal.replace(/[₹,%\s]|rs\.?/gi, "").replace(/,/g, ""));
+      if (isNaN(num)) return rawVal;
+      if (treat === "tenure") return String(Math.round(num));
+      if (treat === "roi") return `${num}%`;
+      return formatAmt(num);
+    }
 
     default:
       return "";
