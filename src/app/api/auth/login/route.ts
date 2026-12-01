@@ -1,113 +1,87 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createSessionToken } from "@/lib/user-service";
+import { createSessionToken, getUserByEmail } from "@/lib/user-service";
+import { verifyPassword } from "@/lib/password";
 import { ADMIN_CHALLENGE_COOKIE, isAdminEmail, issueAdminChallenge, verifyAdminChallenge } from "@/lib/adminOtp";
-import { isLeadTeamMember, requestLeadTeamCode, verifyLeadTeamCode } from "@/lib/leads";
 
-// TEMP: branch assigned to the temporary login. Change as needed.
-const TEMP_BRANCH = "Delhi";
-
-// Three calls, one endpoint:
-//   { email }            -> { step: "otp" }      lead-team member: a 6-digit code was WhatsApped to their saved number
-//                           { step: "password" } everyone else: ask for the (temporary) password
-//   { email, otp }       -> session, for lead-team members only. Their identity comes from RDS.
-//   { email, password }  -> TEMP login for everyone who is NOT on the lead team.
-//
-// The lead team signs in with the code only. Their session unlocks customers' phone numbers, so a
-// typed-in email must never be enough. If the team cannot be loaded we do not fall back to the open
-// login (that would let anyone in as a lead employee): sign-in just asks to try again.
+// Two calls, one endpoint:
+//   { email }                -> { step: "password" } ask for their HRMS password — the default for
+//                                everyone, admins included.
+//   { email, mode: "otp" }   -> { step: "otp" }      admin address only: emails a 6-digit code, for
+//                                when they'd rather not use their password.
+//   { email, otp }           -> session, admin only: verifies the emailed code.
+//   { email, password }      -> session for anyone whose account verifies against the backend — the
+//                                SAME password the person uses to sign into HRMS.
 export async function POST(req: NextRequest) {
   try {
-    const { email, password, otp } = await req.json();
+    const { email, password, otp, mode } = await req.json();
     const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
     if (!cleanEmail || !cleanEmail.includes("@")) {
       return NextResponse.json({ success: false, error: "Please enter a valid work email." }, { status: 400 });
     }
 
-    // Admins: the full admin dashboard, behind a code emailed to the same address.
-    if (isAdminEmail(cleanEmail)) {
-      if (otp !== undefined) {
-        if (!verifyAdminChallenge(cleanEmail, String(otp), req.cookies.get(ADMIN_CHALLENGE_COOKIE)?.value)) {
-          return NextResponse.json({ success: false, error: "That code is wrong or has expired. Request a new one." }, { status: 401 });
-        }
-        const res = startSession({
-          id: `admin_${cleanEmail}`,
-          name: cleanEmail.split("@")[0],
-          email: cleanEmail,
-          role: "admin",
-          branch: "All",
-          employeeId: "ADMIN",
-          status: "Active",
-          createdAt: new Date().toISOString(),
-        });
-        res.cookies.delete(ADMIN_CHALLENGE_COOKIE);
-        return res;
+    const admin = isAdminEmail(cleanEmail);
+
+    // Admin: verify the emailed code.
+    if (admin && otp !== undefined) {
+      if (!verifyAdminChallenge(cleanEmail, String(otp), req.cookies.get(ADMIN_CHALLENGE_COOKIE)?.value)) {
+        return NextResponse.json({ success: false, error: "That code is wrong or has expired. Request a new one." }, { status: 401 });
       }
-      if (password !== undefined) {
-        return NextResponse.json({ success: false, error: "Use the code sent to you to sign in." }, { status: 403 });
-      }
-      let challenge: string;
-      try {
-        challenge = await issueAdminChallenge(cleanEmail);
-      } catch (err) {
-        console.error("[Auth Login] Could not email the admin code:", err);
-        return NextResponse.json({ success: false, error: "Could not send the code. Please try again shortly." }, { status: 503 });
-      }
-      const res = NextResponse.json({ success: true, step: "otp" });
-      res.cookies.set({ name: ADMIN_CHALLENGE_COOKIE, value: challenge, httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/api/auth/login", maxAge: 600 });
+      const res = startSession({
+        id: `admin_${cleanEmail}`,
+        name: cleanEmail.split("@")[0],
+        email: cleanEmail,
+        role: "admin",
+        branch: "All",
+        employeeId: "ADMIN",
+        status: "Active",
+        createdAt: new Date().toISOString(),
+      });
+      res.cookies.delete(ADMIN_CHALLENGE_COOKIE);
       return res;
     }
 
-    let member: boolean;
-    try {
-      member = await isLeadTeamMember(cleanEmail);
-    } catch (err) {
-      console.error("[Auth Login] Could not check the lead team:", err);
-      return NextResponse.json({ success: false, error: "Sign-in is temporarily unavailable. Please try again shortly." }, { status: 503 });
-    }
-
-    if (member) {
-      if (otp !== undefined) {
-        const identity = await verifyLeadTeamCode(cleanEmail, String(otp)).catch(() => null);
-        if (!identity) {
-          return NextResponse.json({ success: false, error: "That code is wrong or has expired. Request a new one." }, { status: 401 });
-        }
-        return startSession({
-          id: `emp_${identity.id}`,
-          name: identity.name,
-          email: identity.email,
-          role: "branch",
-          branch: identity.branch,
-          employeeId: identity.hrmsId || undefined,
-          status: "Active",
-          createdAt: new Date().toISOString(),
-        });
-      }
-      if (password !== undefined) {
-        return NextResponse.json({ success: false, error: "Use the code sent to your WhatsApp to sign in." }, { status: 403 });
-      }
-      await requestLeadTeamCode(cleanEmail).catch((err) => console.error("[Auth Login] Could not send the code:", err));
-      return NextResponse.json({ success: true, step: "otp" });
-    }
-
-    // Not on the lead team.
+    // First call for this email: tell the client which field to show next. Password is the default
+    // for everyone; an admin can explicitly ask for the emailed code instead via mode: "otp".
     if (password === undefined && otp === undefined) {
-      return NextResponse.json({ success: true, step: "password" });
+      if (admin && mode === "otp") {
+        let challenge: string;
+        try {
+          challenge = await issueAdminChallenge(cleanEmail);
+        } catch (err) {
+          console.error("[Auth Login] Could not email the admin code:", err);
+          return NextResponse.json({ success: false, error: "Could not send the code. Please try again shortly." }, { status: 503 });
+        }
+        const res = NextResponse.json({ success: true, step: "otp" });
+        res.cookies.set({ name: ADMIN_CHALLENGE_COOKIE, value: challenge, httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/api/auth/login", maxAge: 600 });
+        return res;
+      }
+      return NextResponse.json({ success: true, step: "password", canUseCode: admin });
     }
+
     if (!password) {
       return NextResponse.json({ success: false, error: "Email and password are required." }, { status: 400 });
     }
 
-    // TEMP: no DB read, no password check. Any other email/password logs in as a branch employee.
-    // The email is kept in the session and saved with every report this employee fetches.
+    // Password login — verified against the account's real stored password (the same one used to
+    // sign into HRMS), not just accepted. Works for admins (as an alternative to the emailed code)
+    // and for every branch/lead employee.
+    const account = await getUserByEmail(cleanEmail);
+    if (!account || !verifyPassword(String(password), account.password)) {
+      return NextResponse.json({ success: false, error: "Invalid email or password." }, { status: 401 });
+    }
+    if (account.status !== "Active") {
+      return NextResponse.json({ success: false, error: "This account is not active. Contact your admin." }, { status: 403 });
+    }
+
     return startSession({
-      id: `tmp_${cleanEmail}`,
-      name: cleanEmail.split("@")[0],
-      email: cleanEmail,
-      role: "branch",
-      branch: TEMP_BRANCH,
-      employeeId: "TEMP-001",
-      status: "Active",
-      createdAt: new Date().toISOString(),
+      id: account.id,
+      name: account.name,
+      email: account.email,
+      role: admin || account.role === "admin" ? "admin" : "branch",
+      branch: account.branch,
+      employeeId: account.employeeId,
+      status: account.status,
+      createdAt: account.createdAt,
     });
   } catch (err: any) {
     console.error("Login API error:", err);

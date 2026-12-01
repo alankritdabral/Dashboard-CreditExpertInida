@@ -21,20 +21,34 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
-  // email: ask who you are. password: temporary login. otp: lead team, a code WhatsApped to your saved number.
+  // email: ask who you are. password: sign in with your HRMS password (everyone, admins included).
+  // otp: admin only, an emailed code, offered as an alternative to the password.
   const [step, setStep] = useState<"email" | "password" | "otp">("email");
+  const [canUseCode, setCanUseCode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const askEmail = async () => {
+  const askEmail = async (mode?: "otp") => {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify(mode ? { email, mode } : { email }),
     });
     const data = await res.json().catch(() => ({}));
     if (!data.success) throw new Error(data.error || "Could not start sign-in. Try again.");
+    setCanUseCode(!!data.canUseCode);
     setStep(data.step === "otp" ? "otp" : "password");
+  };
+
+  const requestCode = async () => {
+    setErrorMessage(null);
+    setLoading(true);
+    try {
+      await askEmail("otp");
+    } catch (err: any) {
+      setErrorMessage(err.message);
+    }
+    setLoading(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -69,7 +83,7 @@ export default function LoginPage() {
     setErrorMessage(null);
     setLoading(true);
     try {
-      await askEmail();
+      await askEmail("otp");
       setCode("");
     } catch (err: any) {
       setErrorMessage(err.message);
@@ -81,6 +95,7 @@ export default function LoginPage() {
     setStep("email");
     setPassword("");
     setCode("");
+    setCanUseCode(false);
     setErrorMessage(null);
   };
 
@@ -156,6 +171,7 @@ export default function LoginPage() {
                   id="login-password"
                   type="password"
                   required
+                  autoFocus
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -163,6 +179,11 @@ export default function LoginPage() {
                   className={inputCls}
                 />
               </div>
+              {canUseCode && (
+                <button type="button" onClick={requestCode} disabled={loading} className="min-h-[44px] mt-1 text-xs font-semibold text-slate-500 hover:underline cursor-pointer disabled:opacity-60">
+                  Email me a code instead
+                </button>
+              )}
             </div>
             )}
 
@@ -194,8 +215,16 @@ export default function LoginPage() {
                     Use a different email
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => { setStep("password"); setCode(""); setErrorMessage(null); }}
+                  className="min-h-[44px] mt-1 text-xs font-semibold text-slate-500 hover:underline cursor-pointer"
+                >
+                  Use your password instead
+                </button>
               </div>
             )}
+
 
             <button
               type="submit"
