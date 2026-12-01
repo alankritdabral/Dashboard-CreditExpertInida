@@ -3,7 +3,7 @@ import { pullCountsByEmployee } from "@/lib/cibil/reportStore";
 import { getTransporter } from "@/lib/email-service";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-export const DEFAULT_REPORT_RECIPIENT = "akash.tyagi@creditexpertindia.com";
+export const DEFAULT_REPORT_RECIPIENT = "akash.tyagi@amortas.com";
 
 type Row = { name: string; email: string; today: number };
 type BranchGroup = { branch: string; rows: Row[]; today: number };
@@ -80,7 +80,7 @@ export function renderBranchReportHtml(r: Awaited<ReturnType<typeof buildBranchR
     .join("");
 
   return `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;padding:20px;background:#fff">
-    ${demo ? `<p style="background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:8px;font-size:12px;margin:0 0 14px">Demo copy &mdash; the real report is sent daily at 7:00 PM IST.</p>` : ""}
+    ${demo ? `<p style="background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:8px;font-size:12px;margin:0 0 14px">Demo copy &mdash; the real report is sent daily at 6:30 PM IST.</p>` : ""}
     <h2 style="margin:0;color:#FF5A00">Daily CIBIL Pull Report</h2>
     <p style="margin:4px 0 16px;color:#737373;font-size:13px">${esc(r.date)} &middot; branch-wise, by employee</p>
     <p style="font-size:14px;color:#2E2E2E;margin:0 0 18px"><strong>${r.today}</strong> CIBIL pulls today${
