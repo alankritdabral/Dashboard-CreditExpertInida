@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
     const byEmail = new Map<string, any>();
     for (const u of await getAllBranchUsers()) {
       const key = String(u.email || "").toLowerCase().trim();
-      if (key && u.role !== "admin" && !byEmail.has(key)) byEmail.set(key, u);
+      if (key && u.role !== "admin" && u.status === "Active" && !byEmail.has(key)) byEmail.set(key, u);
     }
     const { counts } = await pullCountsByEmployee();
     const employees = Array.from(byEmail.entries()).map(([key, u]) => ({
