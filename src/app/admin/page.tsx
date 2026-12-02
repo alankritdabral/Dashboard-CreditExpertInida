@@ -36,6 +36,29 @@ import {
 } from "lucide-react";
 import { CreditReportRecord, DashboardUser } from "@/lib/types";
 
+const ATTENDANCE_DOT_COLOR: Record<string, string> = {
+  Present: "bg-emerald-500",
+  "Work From Home": "bg-emerald-500",
+  Late: "bg-amber-500",
+  "Half Day": "bg-amber-500",
+  "Early Leave": "bg-amber-500",
+  Leave: "bg-slate-400",
+  Holiday: "bg-slate-400",
+  Weekend: "bg-slate-400",
+  Absent: "bg-red-500",
+};
+
+/** Small dot before an employee's name showing today's HRMS attendance status, if known. */
+function AttendanceDot({ status }: { status: string | null }) {
+  if (!status) return null;
+  return (
+    <span
+      className={`inline-block w-1.5 h-1.5 rounded-full mr-1.5 align-middle ${ATTENDANCE_DOT_COLOR[status] || "bg-slate-400"}`}
+      title={`Today: ${status}`}
+    />
+  );
+}
+
 export default function AdminDashboardPage() {
   const { user, loading } = useAuth();
   const router = useRouter();
@@ -319,7 +342,7 @@ export default function AdminDashboardPage() {
     credit_score: number | null; branch: string; fetched_by_name: string;
     fetched_by_email: string; created_at: { seconds: number } | null;
   };
-  const [employees, setEmployees] = useState<{ name: string; email: string; branch: string; count: number }[]>([]);
+  const [employees, setEmployees] = useState<{ name: string; email: string; branch: string; count: number; todayAttendance: string | null }[]>([]);
   const [histBranch, setHistBranch] = useState("");
   const [histEmail, setHistEmail] = useState("");
   const [histRows, setHistRows] = useState<ActivityRow[]>([]);
@@ -400,7 +423,7 @@ export default function AdminDashboardPage() {
   ).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   // "By branch" view: every employee grouped under their branch, counts from the same source
   const branchGroups = (() => {
-    const groups = new Map<string, { branch: string; rows: { name: string; email: string; branch: string; count: number }[] }>();
+    const groups = new Map<string, { branch: string; rows: { name: string; email: string; branch: string; count: number; todayAttendance: string | null }[] }>();
     for (const e of employees) {
       const key = e.branch.toLowerCase().trim();
       if (!groups.has(key)) groups.set(key, { branch: e.branch.trim(), rows: [] });
@@ -1057,6 +1080,7 @@ export default function AdminDashboardPage() {
                                       onClick={() => { setHistBranch(e.branch); setHistEmail(e.email); setHistView("list"); }}
                                       className="font-semibold text-[#FF5A00] hover:underline cursor-pointer text-left"
                                     >
+                                      <AttendanceDot status={e.todayAttendance} />
                                       {e.name.trim()}
                                     </button>
                                     <span className="block text-slate-400 break-all">{e.email}</span>
@@ -1102,6 +1126,7 @@ export default function AdminDashboardPage() {
                                   onClick={() => { setHistBranch(e.branch); setHistEmail(e.email); setHistView("list"); }}
                                   className="font-semibold text-[#FF5A00] hover:underline cursor-pointer text-left"
                                 >
+                                  <AttendanceDot status={e.todayAttendance} />
                                   {e.name.trim()}
                                 </button>
                               </td>

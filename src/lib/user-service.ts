@@ -163,6 +163,31 @@ export async function getInactiveEmployeeIds(): Promise<Set<string>> {
   return ids;
 }
 
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+/** Today's date in India time, as HRMS attendance records key it ("YYYY-MM-DD"). */
+function istDateString(now = new Date()): string {
+  return new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** Today's attendance status per employee ID, from HRMS's shared "attendance" collection. */
+export async function getTodayAttendanceByEmployeeId(): Promise<Record<string, string>> {
+  const byEmployeeId: Record<string, string> = {};
+  if (adminDb && typeof adminDb.collection === "function") {
+    try {
+      const snap = await adminDb.collection("attendance").where("date", "==", istDateString()).get();
+      snap.docs.forEach((d: any) => {
+        const data = d.data();
+        const employeeId = String(data?.employeeId || "").toUpperCase().trim();
+        if (employeeId && data?.status) byEmployeeId[employeeId] = data.status;
+      });
+    } catch (err) {
+      console.warn("getTodayAttendanceByEmployeeId failed:", err);
+    }
+  }
+  return byEmployeeId;
+}
+
 export async function getAllBranchUsers(): Promise<UserAccount[]> {
   const cachedList = allUsersCache.get("all");
   if (cachedList) return cachedList;

@@ -1,14 +1,33 @@
-import { getAllBranchUsers, getInactiveEmployeeIds } from "@/lib/user-service";
+import { getAllBranchUsers, getInactiveEmployeeIds, getTodayAttendanceByEmployeeId } from "@/lib/user-service";
 import { pullCountsByEmployee } from "@/lib/cibil/reportStore";
 import { getTransporter } from "@/lib/email-service";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 export const DEFAULT_REPORT_RECIPIENT = "akash.tyagi@amortas.com";
 
-type Row = { name: string; email: string; today: number };
+type Row = { name: string; email: string; today: number; attendance: string | null };
 type BranchGroup = { branch: string; rows: Row[]; today: number };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const ATTENDANCE_DOT_COLOR: Record<string, string> = {
+  Present: "#10B981",
+  "Work From Home": "#10B981",
+  Late: "#F59E0B",
+  "Half Day": "#F59E0B",
+  "Early Leave": "#F59E0B",
+  Leave: "#A3A3A3",
+  Holiday: "#A3A3A3",
+  Weekend: "#A3A3A3",
+  Absent: "#EF4444",
+};
+
+/** Small colored dot in front of a name showing today's HRMS attendance status, if known. */
+function attendanceDotHtml(status: string | null) {
+  if (!status) return "";
+  const color = ATTENDANCE_DOT_COLOR[status] || "#A3A3A3";
+  return `<span title="Today: ${esc(status)}" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${color};margin-right:5px"></span>`;
+}
 
 /** Start of the current India calendar day, as a UTC instant. */
 function istDayStart(now: Date) {
@@ -19,10 +38,11 @@ function istDayStart(now: Date) {
 /** Employees grouped by branch with today's (IST) and all-time CIBIL pull counts, keyed on email. */
 export async function buildBranchReport(now = new Date()) {
   const start = istDayStart(now);
-  const [users, todayCounts, inactiveEmployeeIds] = await Promise.all([
+  const [users, todayCounts, inactiveEmployeeIds, attendanceByEmployeeId] = await Promise.all([
     getAllBranchUsers(),
     pullCountsByEmployee({ startDate: start.toISOString(), endDate: now.toISOString() }),
     getInactiveEmployeeIds(),
+    getTodayAttendanceByEmployeeId(),
   ]);
 
   const seen = new Set<string>();
@@ -40,6 +60,7 @@ export async function buildBranchReport(now = new Date()) {
       name: String(u.name || email).trim(),
       email,
       today: todayCounts.counts[email]?.count ?? 0,
+      attendance: attendanceByEmployeeId[employeeId] || null,
     });
   }
 
@@ -73,7 +94,7 @@ export function renderBranchReportHtml(r: Awaited<ReturnType<typeof buildBranchR
         ${b.rows
           .map(
             (e) => `<tr style="border-top:1px solid #E5E5E5">
-          <td style="padding:8px 10px;color:#2E2E2E"><strong>${esc(e.name)}</strong><br><span style="color:#A3A3A3;font-size:11px">${esc(e.email)}</span></td>
+          <td style="padding:8px 10px;color:#2E2E2E">${attendanceDotHtml(e.attendance)}<strong>${esc(e.name)}</strong><br><span style="color:#A3A3A3;font-size:11px">${esc(e.email)}</span></td>
           <td style="padding:8px 10px;text-align:right;font-weight:700;color:${e.today ? "#FF5A00" : "#A3A3A3"}">${e.today}</td></tr>`
           )
           .join("")}
