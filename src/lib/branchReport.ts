@@ -1,4 +1,4 @@
-import { getAllBranchUsers } from "@/lib/user-service";
+import { getAllBranchUsers, getInactiveEmployeeIds } from "@/lib/user-service";
 import { pullCountsByEmployee } from "@/lib/cibil/reportStore";
 import { getTransporter } from "@/lib/email-service";
 
@@ -19,16 +19,19 @@ function istDayStart(now: Date) {
 /** Employees grouped by branch with today's (IST) and all-time CIBIL pull counts, keyed on email. */
 export async function buildBranchReport(now = new Date()) {
   const start = istDayStart(now);
-  const [users, todayCounts] = await Promise.all([
+  const [users, todayCounts, inactiveEmployeeIds] = await Promise.all([
     getAllBranchUsers(),
     pullCountsByEmployee({ startDate: start.toISOString(), endDate: now.toISOString() }),
+    getInactiveEmployeeIds(),
   ]);
 
   const seen = new Set<string>();
   const groups = new Map<string, BranchGroup>();
   for (const u of users as any[]) {
     const email = String(u.email || "").toLowerCase().trim();
+    const employeeId = String(u.employeeId || "").toUpperCase().trim();
     if (!email || u.role === "admin" || u.status !== "Active" || seen.has(email)) continue;
+    if (employeeId && inactiveEmployeeIds.has(employeeId)) continue;
     seen.add(email);
     const branch = String(u.branch || "Online").trim();
     const key = branch.toLowerCase();

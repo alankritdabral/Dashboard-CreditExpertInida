@@ -136,6 +136,33 @@ async function lookupUserByEmail(normalized: string, rawEmail: string): Promise<
   return fallback;
 }
 
+// HRMS employment lifecycle statuses that mean someone has left the company (see HRMS's
+// EmploymentStatus / INACTIVE_EMPLOYMENT_STATUSES). A dashboard login can stay "Active" after
+// someone resigns, so staff-roster views also need this to know who is actually still working.
+const INACTIVE_EMPLOYMENT_STATUSES = new Set(["Resigned", "Terminated", "Relieved", "Exited"]);
+const inactiveEmployeeIdsCache = new TtlCache<Set<string>>(30_000, 1);
+
+/** Employee IDs (as in HRMS's "employees" collection, e.g. "EMP-0102") whose employment has ended. */
+export async function getInactiveEmployeeIds(): Promise<Set<string>> {
+  const cached = inactiveEmployeeIdsCache.get("all");
+  if (cached) return cached;
+
+  const ids = new Set<string>();
+  if (adminDb && typeof adminDb.collection === "function") {
+    try {
+      const snap = await adminDb.collection("employees").get();
+      snap.docs.forEach((d: any) => {
+        const status = d.data()?.employment?.employmentStatus;
+        if (status && INACTIVE_EMPLOYMENT_STATUSES.has(status)) ids.add(String(d.id).toUpperCase().trim());
+      });
+    } catch (err) {
+      console.warn("getInactiveEmployeeIds failed, treating everyone as active:", err);
+    }
+  }
+  inactiveEmployeeIdsCache.set("all", ids);
+  return ids;
+}
+
 export async function getAllBranchUsers(): Promise<UserAccount[]> {
   const cachedList = allUsersCache.get("all");
   if (cachedList) return cachedList;
