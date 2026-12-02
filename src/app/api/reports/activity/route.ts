@@ -1,17 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAllBranchUsers, verifySessionToken } from "@/lib/user-service";
+import { getAllBranchUsers, getInactiveEmployeeIds, verifySessionToken } from "@/lib/user-service";
 import { activityCache } from "@/lib/api-caches";
 import { backendErrorStatus } from "@/lib/cibil/backendApi";
 import { pullCountsByEmployee, pullHistory } from "@/lib/cibil/reportStore";
 
 const HISTORY_LIMIT = 200;
 
-/** Emails of non-admin staff with status "Active", lowercased. */
+/** A staff member counts as currently working: dashboard login not suspended, and (when HRMS has a
+ * matching employee record) their employment lifecycle hasn't ended (not Resigned/Terminated/etc). */
+function isCurrentlyWorking(u: { role: string; status: string; employeeId?: string }, inactiveEmployeeIds: Set<string>) {
+  if (u.role === "admin" || u.status !== "Active") return false;
+  const employeeId = String(u.employeeId || "").toUpperCase().trim();
+  return !employeeId || !inactiveEmployeeIds.has(employeeId);
+}
+
+/** Emails of staff who are currently working, lowercased. */
 async function activeStaffEmails(): Promise<Set<string>> {
+  const [users, inactiveEmployeeIds] = await Promise.all([getAllBranchUsers(), getInactiveEmployeeIds()]);
   const emails = new Set<string>();
-  for (const u of await getAllBranchUsers()) {
+  for (const u of users) {
     const key = String(u.email || "").toLowerCase().trim();
-    if (key && u.role !== "admin" && u.status === "Active") emails.add(key);
+    if (key && isCurrentlyWorking(u, inactiveEmployeeIds)) emails.add(key);
   }
   return emails;
 }
@@ -61,10 +70,11 @@ export async function GET(req: NextRequest) {
     }
 
     // Roster: staff live in RDS (staff-data), read once through the cached getAllBranchUsers().
+    const inactiveEmployeeIds = await getInactiveEmployeeIds();
     const byEmail = new Map<string, any>();
     for (const u of await getAllBranchUsers()) {
       const key = String(u.email || "").toLowerCase().trim();
-      if (key && u.role !== "admin" && u.status === "Active" && !byEmail.has(key)) byEmail.set(key, u);
+      if (key && isCurrentlyWorking(u, inactiveEmployeeIds) && !byEmail.has(key)) byEmail.set(key, u);
     }
     const { counts } = await pullCountsByEmployee();
     const employees = Array.from(byEmail.entries()).map(([key, u]) => ({
