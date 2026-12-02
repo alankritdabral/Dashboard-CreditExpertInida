@@ -6,6 +6,16 @@ import { pullCountsByEmployee, pullHistory } from "@/lib/cibil/reportStore";
 
 const HISTORY_LIMIT = 200;
 
+/** Emails of non-admin staff with status "Active", lowercased. */
+async function activeStaffEmails(): Promise<Set<string>> {
+  const emails = new Set<string>();
+  for (const u of await getAllBranchUsers()) {
+    const key = String(u.email || "").toLowerCase().trim();
+    if (key && u.role !== "admin" && u.status === "Active") emails.add(key);
+  }
+  return emails;
+}
+
 // Admin-only. No params: employee roster with per-employee pull counts.
 // ?branch=X: latest pulls for a branch. ?email=X: one employee's pull history.
 export async function GET(req: NextRequest) {
@@ -41,7 +51,13 @@ export async function GET(req: NextRequest) {
     }
 
     if (branch) {
-      return respond({ reports: await pullHistory({ branch }, range, HISTORY_LIMIT) });
+      const reports = await pullHistory({ branch }, range, HISTORY_LIMIT);
+      const activeEmails = await activeStaffEmails();
+      // Only hide pulls attributed to suspended branch staff; admin/customer pulls pass through.
+      const filtered = reports.filter(
+        (r: any) => r.fetched_by_type !== "branch" || activeEmails.has(String(r.fetched_by_email || "").toLowerCase())
+      );
+      return respond({ reports: filtered });
     }
 
     // Roster: staff live in RDS (staff-data), read once through the cached getAllBranchUsers().

@@ -165,6 +165,7 @@ export async function pullHistory(by: { email?: string; branch?: string }, filte
       bureau: r.bureau,
       credit_score: r.credit_score,
       branch: r.branch,
+      fetched_by_type: r.fetched_by_type,
       fetched_by_name: row.fetchedByName || "N/A",
       fetched_by_email: r.fetched_by_email,
       created_at: r.created_at,
