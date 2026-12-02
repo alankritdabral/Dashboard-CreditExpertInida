@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAllBranchUsers, getInactiveEmployeeIds, verifySessionToken } from "@/lib/user-service";
+import { getAllBranchUsers, getInactiveEmployeeIds, getTodayAttendanceByEmployeeId, verifySessionToken } from "@/lib/user-service";
 import { activityCache } from "@/lib/api-caches";
 import { backendErrorStatus } from "@/lib/cibil/backendApi";
 import { pullCountsByEmployee, pullHistory } from "@/lib/cibil/reportStore";
@@ -76,12 +76,13 @@ export async function GET(req: NextRequest) {
       const key = String(u.email || "").toLowerCase().trim();
       if (key && isCurrentlyWorking(u, inactiveEmployeeIds) && !byEmail.has(key)) byEmail.set(key, u);
     }
-    const { counts } = await pullCountsByEmployee();
+    const [{ counts }, attendanceByEmployeeId] = await Promise.all([pullCountsByEmployee(), getTodayAttendanceByEmployeeId()]);
     const employees = Array.from(byEmail.entries()).map(([key, u]) => ({
       name: u.name || u.email,
       email: key,
       branch: u.branch || "Online",
       count: counts[key]?.count || 0,
+      todayAttendance: attendanceByEmployeeId[String(u.employeeId || "").toUpperCase().trim()] || null,
     }));
     return respond({ employees });
   } catch (err: any) {
