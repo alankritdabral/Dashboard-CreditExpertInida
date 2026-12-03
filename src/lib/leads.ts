@@ -17,6 +17,16 @@ export interface LeadNotes {
   employmentType?: EmploymentType | null;
   customerRequirement?: string | null;
   remarks?: string | null;
+  employeeNetSalary?: number | null;
+  followUpAt?: string | null; // ISO date-time, or null to clear
+}
+
+// One attributed line in a customer's history: who did what, and when. Newest first.
+export interface LeadUpdateEntry {
+  at: string; // ISO
+  byEmail: string;
+  byName: string | null;
+  message: string;
 }
 
 export interface LeadReport {
@@ -42,7 +52,8 @@ export interface Lead {
   name: string;
   phone: string;
   requirement: string;
-  netSalary: number | null;
+  netSalary: number | null; // what the customer entered on the website form
+  employeeNetSalary: number | null; // what the employee verified with the customer by phone
   ongoingEmi: number | null;
   city: string | null;
   source: string;
@@ -50,6 +61,8 @@ export interface Lead {
   employmentType: EmploymentType | null;
   customerRequirement: string | null; // what the customer needs, noted by the employee (`requirement` is the enquiry form's)
   remarks: string | null;
+  followUpAt: string | null; // ISO; when status is FOLLOW_UP, when the employee promised to call back
+  updateLog: LeadUpdateEntry[]; // newest first: every status/remark/salary/follow-up change, attributed
   createdAt: string | null; // latest enquiry, ISO
   firstSeenAt: string | null;
   assignedToEmail: string | null;
@@ -93,12 +106,24 @@ async function call<T>(method: "GET" | "POST", path: string, opts: { query?: Rec
   }
 }
 
+// Back-fills fields a not-yet-deployed backend won't send, so older API responses don't crash the UI.
+function normalizeLead(l: Lead): Lead {
+  return {
+    ...l,
+    employeeNetSalary: l.employeeNetSalary ?? null,
+    followUpAt: l.followUpAt ?? null,
+    updateLog: Array.isArray(l.updateLog) ? l.updateLog : [],
+  };
+}
+
+async function callCustomers(query: Record<string, string | number | undefined>): Promise<Lead[]> {
+  const data = await call<{ customers: Lead[] }>("GET", "", { query });
+  return data.customers.map(normalizeLead);
+}
+
 // Admin sees every customer; an employee sees only those assigned to them.
 export async function listLeads(session: { role: string; email: string }): Promise<Lead[]> {
-  const data = await call<{ customers: Lead[] }>("GET", "", {
-    query: session.role === "admin" ? {} : { ownerEmail: normalizeEmail(session.email) },
-  });
-  return data.customers;
+  return callCustomers(session.role === "admin" ? {} : { ownerEmail: normalizeEmail(session.email) });
 }
 
 // Assign (or unassign with null). An explicit choice by the admin moves the customer, with all
@@ -118,10 +143,8 @@ export async function assignLead(
 
 // One customer, scoped to what this person may see (admin: any, employee: only their own).
 export async function getLead(id: string, session: { role: string; email: string }): Promise<Lead | null> {
-  const data = await call<{ customers: Lead[] }>("GET", "", {
-    query: { key: id, ...(session.role === "admin" ? {} : { ownerEmail: normalizeEmail(session.email) }) },
-  });
-  return data.customers.find((c) => c.id === id) ?? null;
+  const customers = await callCustomers({ key: id, ...(session.role === "admin" ? {} : { ownerEmail: normalizeEmail(session.email) }) });
+  return customers.find((c) => c.id === id) ?? null;
 }
 
 // Permanently delete customers' enquiries. Their credit reports are kept.
@@ -182,8 +205,8 @@ export async function resendWelcome(id: string, session: { role: string; email: 
 
 // Re-read one customer so the screen shows the backend's state after a change.
 async function fetchOne(id: string): Promise<Lead> {
-  const all = await call<{ customers: Lead[] }>("GET", "", { query: { key: id } });
-  const lead = all.customers.find((c) => c.id === id);
+  const customers = await callCustomers({ key: id });
+  const lead = customers.find((c) => c.id === id);
   if (!lead) throw new LeadError("Lead not found", 404);
   return lead;
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySessionToken } from "@/lib/user-service";
 import { listLeadEmployees, normalizeEmail, saveLeadEmployee } from "@/lib/leads";
+import { BackendApiError } from "@/lib/cibil/backendApi";
 
 // Admin only: the staff who receive new website leads automatically.
 function adminSession(req: NextRequest) {
@@ -45,6 +46,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, employee });
   } catch (err) {
     console.error("POST /api/lead-employees error:", err);
+    // A 4xx from the backend (e.g. a duplicate HRMS ID) carries a message worth showing the admin as-is.
+    if (err instanceof BackendApiError && err.status >= 400 && err.status < 500) {
+      return NextResponse.json({ success: false, error: err.message }, { status: err.status });
+    }
     return NextResponse.json({ success: false, error: "Could not save employee" }, { status: 500 });
   }
 }

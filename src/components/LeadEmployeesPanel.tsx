@@ -167,7 +167,18 @@ export function LeadEmployeesPanel() {
           </p>
         )}
         <label className="text-xs font-semibold text-slate-600">Name<input className={input} required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-        <label className="text-xs font-semibold text-slate-600">Email<input className={input} required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+        <label className="text-xs font-semibold text-slate-600">
+          Email
+          <input
+            className={`${input} ${editingId ? "bg-slate-100 text-slate-500 cursor-not-allowed" : ""}`}
+            required
+            type="email"
+            readOnly={!!editingId}
+            title={editingId ? "Email can't be changed here — it's the saved record's key. Remove and re-add to change it." : undefined}
+            value={form.email}
+            onChange={(e) => !editingId && setForm({ ...form, email: e.target.value })}
+          />
+        </label>
         <label className="text-xs font-semibold text-slate-600">Phone (10 digits)<input className={input} required inputMode="numeric" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></label>
         <label className="text-xs font-semibold text-slate-600">HRMS ID<input className={input} value={form.hrmsId} onChange={(e) => setForm({ ...form, hrmsId: e.target.value })} /></label>
         <label className="text-xs font-semibold text-slate-600">Branch

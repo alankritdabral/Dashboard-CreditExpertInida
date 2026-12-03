@@ -48,8 +48,14 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ success: true, lead });
     }
 
-    if ("employmentType" in body || "customerRequirement" in body || "remarks" in body) {
-      const notes: { employmentType?: (typeof EMPLOYMENT_TYPES)[number] | null; customerRequirement?: string | null; remarks?: string | null } = {};
+    if ("employmentType" in body || "customerRequirement" in body || "remarks" in body || "employeeNetSalary" in body || "followUpAt" in body) {
+      const notes: {
+        employmentType?: (typeof EMPLOYMENT_TYPES)[number] | null;
+        customerRequirement?: string | null;
+        remarks?: string | null;
+        employeeNetSalary?: number | null;
+        followUpAt?: string | null;
+      } = {};
       if ("employmentType" in body) {
         if (body.employmentType !== null && !EMPLOYMENT_TYPES.includes(body.employmentType)) {
           return NextResponse.json({ success: false, error: "Invalid employment type" }, { status: 400 });
@@ -58,6 +64,18 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       }
       if ("customerRequirement" in body) notes.customerRequirement = String(body.customerRequirement ?? "").slice(0, 500);
       if ("remarks" in body) notes.remarks = String(body.remarks ?? "").slice(0, 2000);
+      if ("employeeNetSalary" in body) {
+        if (body.employeeNetSalary !== null && (!Number.isFinite(body.employeeNetSalary) || body.employeeNetSalary < 0)) {
+          return NextResponse.json({ success: false, error: "Invalid salary" }, { status: 400 });
+        }
+        notes.employeeNetSalary = body.employeeNetSalary === null ? null : Math.trunc(body.employeeNetSalary);
+      }
+      if ("followUpAt" in body) {
+        if (body.followUpAt !== null && Number.isNaN(new Date(body.followUpAt).getTime())) {
+          return NextResponse.json({ success: false, error: "Invalid follow-up date/time" }, { status: 400 });
+        }
+        notes.followUpAt = body.followUpAt;
+      }
       const lead = await updateLeadNotes(id, notes, session);
       return NextResponse.json({ success: true, lead });
     }

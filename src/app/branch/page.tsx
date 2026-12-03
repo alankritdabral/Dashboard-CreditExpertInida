@@ -109,9 +109,10 @@ export default function BranchPortalPage() {
   };
 
   const filteredReports = reports;
+  const [newLeadsCount, setNewLeadsCount] = useState(0);
 
   const tabs: NavTabItem[] = [
-    { id: "leads", label: "My Leads", icon: Inbox },
+    { id: "leads", label: "My Leads", icon: Inbox, count: newLeadsCount || undefined },
     { id: "fetch", label: "Fetch CIBIL", icon: FileText },
     { id: "history", label: "Last 24h History", icon: History },
     { id: "emi", label: "EMI Calculator", icon: Calculator },
@@ -137,7 +138,7 @@ export default function BranchPortalPage() {
 
       {/* Main Content Area */}
       <main className="flex-1 p-3 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full space-y-6">
-        {activeTab === "leads" && <LeadsPanel isAdmin={false} />}
+        {activeTab === "leads" && <LeadsPanel isAdmin={false} onNewLeadsCount={setNewLeadsCount} />}
 
         {/* TAB 1: FETCH CIBIL */}
         {activeTab === "fetch" && (

@@ -2,12 +2,13 @@
 
 import { createPortal } from "react-dom";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Download, FileText, Flame, Loader2, Phone, RefreshCw, Search, Trash2, Users, X } from "lucide-react";
+import { AlertTriangle, BellRing, Download, FileText, Flame, Loader2, Phone, RefreshCw, Search, Trash2, Users, X } from "lucide-react";
 import type { Lead, LeadStatus } from "@/lib/leads";
 import { leadKinds, LEAD_KIND_LABEL, type LeadKind } from "@/lib/leadKinds";
 import { downloadLeadsExcel } from "@/lib/leadExport";
 import { isStale, leadScore } from "@/lib/leadScore";
 import { CreditReportDashboard } from "@/components/CreditReportDashboard";
+import { LeadDetailModal } from "@/components/LeadDetailModal";
 
 const STATUS_LABEL: Record<LeadStatus, string> = {
   NEW: "New",
@@ -41,8 +42,10 @@ const fmtDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 const rupees = (n: number | null) => (n == null ? "—" : `₹${n.toLocaleString("en-IN")}`);
 
+const SEEN_KEY = "leads:lastSeenAssignedAt";
+
 // Admin: all leads + assign each to one employee. Employee: own leads only.
-export function LeadsPanel({ isAdmin }: { isAdmin: boolean }) {
+export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onNewLeadsCount?: (n: number) => void }) {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,6 +65,35 @@ export function LeadsPanel({ isAdmin }: { isAdmin: boolean }) {
   const [now, setNow] = useState(() => Date.now());
   const [viewingReport, setViewingReport] = useState<any | null>(null);
   const [openingReport, setOpeningReport] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [dismissedFollowUps, setDismissedFollowUps] = useState<Set<string>>(new Set());
+
+  // The moment the employee last looked at their leads, frozen for this visit so the "new" badge
+  // doesn't vanish the instant the tab opens. Advances only when they leave.
+  const lastSeenRef = useRef<number>(0);
+  useEffect(() => {
+    if (isAdmin) return;
+    lastSeenRef.current = Number(localStorage.getItem(SEEN_KEY) || 0);
+    return () => {
+      localStorage.setItem(SEEN_KEY, String(Date.now()));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // New-lead badge, surfaced to the parent tab/nav: leads assigned to me since I last viewed this tab.
+  useEffect(() => {
+    if (isAdmin || !onNewLeadsCount) return;
+    const n = leads.filter((l) => l.assignedAt && new Date(l.assignedAt).getTime() > lastSeenRef.current).length;
+    onNewLeadsCount(n);
+  }, [leads, isAdmin, onNewLeadsCount]);
+
+  // Follow-ups the employee scheduled that have come due, shown as a popup until dismissed or rescheduled.
+  const dueFollowUps = useMemo(() => {
+    if (isAdmin) return [];
+    return leads.filter(
+      (l) => l.status === "FOLLOW_UP" && l.followUpAt && new Date(l.followUpAt).getTime() <= now && !dismissedFollowUps.has(`${l.id}:${l.followUpAt}`)
+    );
+  }, [leads, isAdmin, now, dismissedFollowUps]);
 
   // Lock background scroll while the full-screen report is open.
   useEffect(() => {
@@ -542,7 +574,11 @@ export function LeadsPanel({ isAdmin }: { isAdmin: boolean }) {
                 )}
                 <div className="min-w-0 flex-1 flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4">
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="font-bold text-[#2E2E2E] break-words">
+                  <button
+                    type="button"
+                    onClick={() => setDetailId(l.id)}
+                    className="font-bold text-[#2E2E2E] break-words text-left cursor-pointer hover:text-[#FF5A00] hover:underline underline-offset-2"
+                  >
                     {l.name}
                     {scored.get(l.id)?.tier === "hot" && (
                       <span className="ml-2 align-middle inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide bg-orange-100 text-orange-700 rounded-full px-2 py-0.5">
@@ -558,7 +594,7 @@ export function LeadsPanel({ isAdmin }: { isAdmin: boolean }) {
                     {fresh.has(l.id) && (
                       <span className="ml-2 align-middle text-[10px] font-bold uppercase tracking-wide bg-[#FF5A00] text-white rounded-full px-2 py-0.5">New</span>
                     )}
-                  </p>
+                  </button>
                   <p className="text-xs text-slate-600">
                     {l.requirement} · Salary {rupees(l.netSalary)} · EMI {rupees(l.ongoingEmi)}
                     {l.city ? ` · ${l.city}` : ""}
@@ -682,6 +718,13 @@ export function LeadsPanel({ isAdmin }: { isAdmin: boolean }) {
                 </div>
 
                 <div className="flex flex-wrap sm:flex-nowrap gap-2 xl:shrink-0 xl:self-start">
+                  <button
+                    type="button"
+                    onClick={() => setDetailId(l.id)}
+                    className="min-h-[44px] px-4 inline-flex items-center justify-center gap-1.5 bg-[#2E2E2E] hover:bg-[#1c1c1c] text-white text-xs font-bold rounded-xl cursor-pointer flex-1 sm:flex-none xl:w-44"
+                  >
+                    <FileText className="w-3.5 h-3.5" /> View details
+                  </button>
                   {isAdmin && (
                     <select
                       value={l.assignedToEmail || ""}
@@ -728,6 +771,68 @@ export function LeadsPanel({ isAdmin }: { isAdmin: boolean }) {
           );
         })}
       </ul>
+      {dueFollowUps.length > 0 && typeof document !== "undefined" && createPortal(
+        <div className="fixed bottom-4 right-4 z-[110] w-[calc(100vw-2rem)] max-w-sm space-y-2">
+          {dueFollowUps.slice(0, 4).map((l) => {
+            const digits = l.phone.replace(/\D/g, "").slice(-10);
+            return (
+              <div key={l.id} className="bg-white border border-amber-200 shadow-xl rounded-2xl p-4 animate-fadeIn">
+                <div className="flex items-start gap-2">
+                  <span className="w-8 h-8 shrink-0 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
+                    <BellRing className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-[#2E2E2E]">Follow-up due: {l.name}</p>
+                    <p className="text-xs text-slate-500">{fmtDate(l.followUpAt)}</p>
+                  </div>
+                  <button
+                    onClick={() => setDismissedFollowUps((prev) => new Set(prev).add(`${l.id}:${l.followUpAt}`))}
+                    aria-label="Dismiss"
+                    className="min-h-[32px] min-w-[32px] -mt-1 -mr-1 inline-flex items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex gap-2 mt-3">
+                  {digits && (
+                    <a href={`tel:+91${digits}`} className="flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl cursor-pointer">
+                      <Phone className="w-3.5 h-3.5" /> Call now
+                    </a>
+                  )}
+                  <button
+                    onClick={() => setDetailId(l.id)}
+                    className="flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl cursor-pointer"
+                  >
+                    Open lead
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>,
+        document.body
+      )}
+      {detailId && (() => {
+        const idx = visible.findIndex((l) => l.id === detailId);
+        const lead = idx >= 0 ? visible[idx] : leads.find((l) => l.id === detailId);
+        if (!lead) return null;
+        return (
+          <LeadDetailModal
+            lead={lead}
+            isAdmin={isAdmin}
+            now={now}
+            busy={busyId === lead.id}
+            onClose={() => setDetailId(null)}
+            onPrev={idx > 0 ? () => setDetailId(visible[idx - 1].id) : null}
+            onNext={idx >= 0 && idx < visible.length - 1 ? () => setDetailId(visible[idx + 1].id) : null}
+            onPatch={(body) => patch(lead.id, body)}
+            onDelete={() => {
+              setDetailId(null);
+              askDelete([lead.id], lead.name);
+            }}
+          />
+        );
+      })()}
       {confirmDelete && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
