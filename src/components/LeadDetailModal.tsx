@@ -528,6 +528,12 @@ export function LeadDetailModal({
                     <dt className="text-slate-500">Ongoing EMI</dt>
                     <dd className="font-semibold text-[#2E2E2E]">{rupees(lead.ongoingEmi)}</dd>
                   </div>
+                  {lead.loanAmount != null && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-slate-500">Loan amount wanted</dt>
+                      <dd className="font-semibold text-[#2E2E2E]">{rupees(lead.loanAmount)}</dd>
+                    </div>
+                  )}
                   {lead.assignedToName && (
                     <div className="flex items-center justify-between gap-2">
                       <dt className="text-slate-500">Assigned to</dt>
