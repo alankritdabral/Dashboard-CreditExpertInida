@@ -14,6 +14,8 @@ export function LeadEmployeesPanel() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState(empty);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [sort, setSort] = useState<"name" | "branch" | "status">("name");
 
   const load = useCallback(async () => {
     try {
@@ -52,10 +54,30 @@ export function LeadEmployeesPanel() {
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (await save(form, "new")) setForm(empty);
+    const key = editingId || "new";
+    if (await save(form, key)) {
+      setForm(empty);
+      setEditingId(null);
+    }
+  };
+
+  const edit = (r: LeadEmployee) => {
+    setEditingId(r.id);
+    setForm({ name: r.name, email: r.email, phone: r.phone, hrmsId: r.hrmsId || "", branch: r.branch });
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setForm(empty);
   };
 
   const activeCount = rows.filter((r) => r.active).length;
+
+  const sortedRows = [...rows].sort((a, b) => {
+    if (sort === "branch") return a.branch.localeCompare(b.branch) || a.name.localeCompare(b.name);
+    if (sort === "status") return Number(b.active) - Number(a.active) || a.name.localeCompare(b.name);
+    return a.name.localeCompare(b.name);
+  });
 
   return (
     <section className="space-y-4">
@@ -69,8 +91,22 @@ export function LeadEmployeesPanel() {
 
       {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
 
+      <div className="flex items-center justify-end gap-2">
+        <label className="text-xs font-semibold text-slate-600" htmlFor="lead-team-sort">Sort by</label>
+        <select
+          id="lead-team-sort"
+          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm"
+          value={sort}
+          onChange={(e) => setSort(e.target.value as typeof sort)}
+        >
+          <option value="name">Name</option>
+          <option value="branch">Branch</option>
+          <option value="status">Active first</option>
+        </select>
+      </div>
+
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-        <table className="w-full min-w-[640px] text-left text-sm">
+        <table className="w-full min-w-[720px] text-left text-sm">
           <thead className="text-xs uppercase tracking-wide text-slate-500 border-b border-slate-200">
             <tr>
               <th className="px-4 py-3">Name</th>
@@ -79,17 +115,18 @@ export function LeadEmployeesPanel() {
               <th className="px-4 py-3">HRMS ID</th>
               <th className="px-4 py-3">Branch</th>
               <th className="px-4 py-3">Takes new leads</th>
+              <th className="px-4 py-3"></th>
             </tr>
           </thead>
           <tbody>
             {loading && (
-              <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-500"><Loader2 className="w-5 h-5 animate-spin inline text-[#FF5A00]" /></td></tr>
+              <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500"><Loader2 className="w-5 h-5 animate-spin inline text-[#FF5A00]" /></td></tr>
             )}
             {!loading && rows.length === 0 && (
-              <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-500">No employees yet. Add one below, or run the seed script.</td></tr>
+              <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">No employees yet. Add one below, or run the seed script.</td></tr>
             )}
-            {rows.map((r) => (
-              <tr key={r.id} className="border-b border-slate-100 last:border-0">
+            {sortedRows.map((r) => (
+              <tr key={r.id} className={`border-b border-slate-100 last:border-0 ${editingId === r.id ? "bg-amber-50" : ""}`}>
                 <td className="px-4 py-3 font-semibold">{r.name}</td>
                 <td className="px-4 py-3">{r.email}</td>
                 <td className="px-4 py-3">{r.phone}</td>
@@ -107,6 +144,15 @@ export function LeadEmployeesPanel() {
                     {r.active ? "Active" : "Off"}
                   </button>
                 </td>
+                <td className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => edit(r)}
+                    className="min-h-[44px] sm:min-h-0 px-3 py-1 rounded-full text-xs font-bold cursor-pointer bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  >
+                    Edit
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -114,6 +160,12 @@ export function LeadEmployeesPanel() {
       </div>
 
       <form onSubmit={add} className="bg-white rounded-xl border border-slate-200 p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6 items-end">
+        {editingId && (
+          <p className="sm:col-span-2 lg:col-span-6 text-xs font-semibold text-amber-700">
+            Editing {rows.find((r) => r.id === editingId)?.name} —{" "}
+            <button type="button" onClick={cancelEdit} className="underline cursor-pointer">cancel</button>
+          </p>
+        )}
         <label className="text-xs font-semibold text-slate-600">Name<input className={input} required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
         <label className="text-xs font-semibold text-slate-600">Email<input className={input} required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
         <label className="text-xs font-semibold text-slate-600">Phone (10 digits)<input className={input} required inputMode="numeric" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></label>
@@ -123,8 +175,8 @@ export function LeadEmployeesPanel() {
             <option>Delhi</option><option>Dehradun</option><option>Rudrapur</option>
           </select>
         </label>
-        <button disabled={busy === "new"} className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#2E2E2E] text-white text-sm font-bold px-4 cursor-pointer disabled:opacity-60">
-          {busy === "new" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Add / update
+        <button disabled={busy === (editingId || "new")} className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#2E2E2E] text-white text-sm font-bold px-4 cursor-pointer disabled:opacity-60">
+          {busy === (editingId || "new") ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} {editingId ? "Save changes" : "Add / update"}
         </button>
       </form>
     </section>

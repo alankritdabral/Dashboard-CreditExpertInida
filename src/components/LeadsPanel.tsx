@@ -50,7 +50,7 @@ export function LeadsPanel({ isAdmin }: { isAdmin: boolean }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "unassigned" | string>("all");
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<"hot" | "newest" | "oldest" | "salary">("hot");
+  const [sort, setSort] = useState<"hot" | "newest" | "oldest" | "salary">("newest");
   const [statusF, setStatusF] = useState<"all" | LeadStatus>("all");
   const [tierF, setTierF] = useState<"all" | "hot">("all");
   const [kindTab, setKindTab] = useState<KindTab>("all");
