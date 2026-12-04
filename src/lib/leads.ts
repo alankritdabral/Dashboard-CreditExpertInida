@@ -6,7 +6,7 @@ import { BackendApiError, backendRequest } from "@/lib/cibil/backendApi";
 
 const API = "/internal/website-leads";
 
-export const LEAD_STATUSES = ["NEW", "CONTACTED", "FOLLOW_UP", "CONVERTED", "NOT_INTERESTED", "NOT_ELIGIBLE", "BUSY", "RINGING"] as const;
+export const LEAD_STATUSES = ["NEW", "CONTACTED", "FOLLOW_UP", "CONVERTED", "NOT_INTERESTED", "NOT_ELIGIBLE", "BUSY", "RINGING", "JUNK"] as const;
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
 
 export const EMPLOYMENT_TYPES = ["SALARIED", "SELF_EMPLOYED"] as const;
@@ -62,6 +62,13 @@ export interface Lead {
   employmentType: EmploymentType | null;
   customerRequirement: string | null; // what the customer needs, noted by the employee (`requirement` is the enquiry form's)
   remarks: string | null;
+  // Website's auto-CRIF lead gate (name + mobile only, no PAN/DOB): the pulled report's numbers
+  // and, when status is JUNK, why it failed. Null for leads from before this gate existed.
+  bureau: string | null;
+  cibilScore: number | null;
+  totalOutstanding: number | null;
+  overdueAmount: number | null;
+  qualificationReason: string | null;
   followUpAt: string | null; // ISO; when status is FOLLOW_UP, when the employee promised to call back
   updateLog: LeadUpdateEntry[]; // newest first: every status/remark/salary/follow-up change, attributed
   createdAt: string | null; // latest enquiry, ISO
@@ -115,6 +122,11 @@ function normalizeLead(l: Lead): Lead {
     loanAmount: l.loanAmount ?? null,
     followUpAt: l.followUpAt ?? null,
     updateLog: Array.isArray(l.updateLog) ? l.updateLog : [],
+    bureau: l.bureau ?? null,
+    cibilScore: l.cibilScore ?? null,
+    totalOutstanding: l.totalOutstanding ?? null,
+    overdueAmount: l.overdueAmount ?? null,
+    qualificationReason: l.qualificationReason ?? null,
   };
 }
 

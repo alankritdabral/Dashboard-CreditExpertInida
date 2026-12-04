@@ -19,6 +19,7 @@ const STATUS_LABEL: Record<LeadStatus, string> = {
   NOT_ELIGIBLE: "Not eligible",
   BUSY: "Busy",
   RINGING: "Ringing",
+  JUNK: "Junk",
 };
 const POLL_MS = 8000;
 const STATUSES = Object.keys(STATUS_LABEL) as LeadStatus[];
@@ -299,23 +300,33 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
     }
   };
 
-  const kinds = useMemo(() => new Map(leads.map((l) => [l.id, leadKinds(l)])), [leads]);
-  const kindCount = useMemo(() => {
-    const c = { all: leads.length, eligibility: 0, details: 0, other: 0 };
-    for (const l of leads) for (const k of kinds.get(l.id) || []) c[k]++;
-    return c;
-  }, [leads, kinds]);
+  // A junk lead (failed the website's auto-CRIF gate) stays out of the main queue, stats and
+  // counts by default — it only shows up when the Junk status filter is explicitly picked, the
+  // same way a mail client keeps spam out of the inbox count.
+  const nonJunkLeads = useMemo(() => leads.filter((l) => l.status !== "JUNK"), [leads]);
+  const junkCount = leads.length - nonJunkLeads.length;
 
-  const scored = useMemo(() => new Map(leads.map((l) => [l.id, leadScore(l, now)])), [leads, now]);
+  const kinds = useMemo(() => new Map(nonJunkLeads.map((l) => [l.id, leadKinds(l)])), [nonJunkLeads]);
+  const kindCount = useMemo(() => {
+    const c = { all: nonJunkLeads.length, eligibility: 0, details: 0, other: 0 };
+    for (const l of nonJunkLeads) for (const k of kinds.get(l.id) || []) c[k]++;
+    return c;
+  }, [nonJunkLeads, kinds]);
+
+  const scored = useMemo(() => new Map(nonJunkLeads.map((l) => [l.id, leadScore(l, now)])), [nonJunkLeads, now]);
+
+  // Everywhere else filters nonJunkLeads; only the Junk status filter itself reaches into the
+  // full list to show the leads that got routed there.
+  const filterBase = useMemo(() => (statusF === "JUNK" ? leads.filter((l) => l.status === "JUNK") : nonJunkLeads), [leads, nonJunkLeads, statusF]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     const startOfToday = new Date(now).setHours(0, 0, 0, 0);
     const since = range === "today" ? startOfToday : range === "7d" ? now - 7 * 86400000 : range === "30d" ? now - 30 * 86400000 : 0;
-    const list = leads.filter((l) => {
+    const list = filterBase.filter((l) => {
       if (filter === "unassigned" && l.assignedToEmail) return false;
       if (filter !== "all" && filter !== "unassigned" && l.assignedToEmail !== filter) return false;
-      if (statusF !== "all" && l.status !== statusF) return false;
+      if (statusF !== "all" && statusF !== "JUNK" && l.status !== statusF) return false;
       if (kindTab !== "all" && !kinds.get(l.id)?.includes(kindTab)) return false;
       if (reportOnly && !l.reports.length) return false;
       if (tierF === "hot" && scored.get(l.id)?.tier !== "hot") return false;
@@ -329,20 +340,20 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (sort === "hot") return (scored.get(b.id)?.score ?? 0) - (scored.get(a.id)?.score ?? 0) || t(b) - t(a);
       return t(b) - t(a);
     });
-  }, [leads, filter, query, sort, statusF, tierF, range, scored, now, kindTab, reportOnly, kinds]);
+  }, [filterBase, filter, query, sort, statusF, tierF, range, scored, now, kindTab, reportOnly, kinds]);
 
   const stats = useMemo(() => {
     const today = new Date(now).setHours(0, 0, 0, 0);
     return {
-      total: leads.length,
-      today: leads.filter((l) => l.createdAt && new Date(l.createdAt).getTime() >= today).length,
-      hot: leads.filter((l) => scored.get(l.id)?.tier === "hot").length,
-      withReport: leads.filter((l) => l.reports.length > 0).length,
-      stale: leads.filter((l) => isStale(l, now)).length,
+      total: nonJunkLeads.length,
+      today: nonJunkLeads.filter((l) => l.createdAt && new Date(l.createdAt).getTime() >= today).length,
+      hot: nonJunkLeads.filter((l) => scored.get(l.id)?.tier === "hot").length,
+      withReport: nonJunkLeads.filter((l) => l.reports.length > 0).length,
+      stale: nonJunkLeads.filter((l) => isStale(l, now)).length,
     };
-  }, [leads, scored, now]);
+  }, [nonJunkLeads, scored, now]);
 
-  const unassigned = leads.filter((l) => !l.assignedToEmail).length;
+  const unassigned = nonJunkLeads.filter((l) => !l.assignedToEmail).length;
   const perEmployee = pickedEmps.size ? Math.ceil(selected.size / pickedEmps.size) : 0;
   const field =
     "min-h-[44px] bg-slate-50 border border-slate-200 rounded-xl px-3 text-base sm:text-xs font-medium text-slate-900 focus:outline-none focus:border-[#FF5A00] focus:ring-2 focus:ring-[#FF5A00]/20";
@@ -357,6 +368,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
           { label: "With CIBIL report", value: stats.withReport, onClick: () => setReportOnly(true) },
           { label: "Hot", value: stats.hot, hot: true, onClick: () => { setTierF("hot"); setSort("hot"); } },
           { label: "Untouched 24h+", value: stats.stale, onClick: () => { setStatusF("NEW"); setSort("oldest"); setRange("all"); } },
+          { label: "Junk", value: junkCount, onClick: () => setStatusF("JUNK") },
         ].map((c: { label: string; value: number; hot?: boolean; warn?: boolean; onClick: () => void }) => (
           <button
             key={c.label}

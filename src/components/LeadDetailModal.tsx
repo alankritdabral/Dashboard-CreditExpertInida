@@ -32,8 +32,18 @@ const STATUS_LABEL: Record<LeadStatus, string> = {
   NOT_ELIGIBLE: "Not eligible",
   BUSY: "Busy",
   RINGING: "Ringing",
+  JUNK: "Junk",
 };
 const STATUSES = Object.keys(STATUS_LABEL) as LeadStatus[];
+
+// Why a junk lead failed the website's auto-CRIF gate (lib/crifLead.ts in the website repo).
+const QUALIFICATION_REASON_LABEL: Record<string, string> = {
+  NO_REPORT: "No CRIF report found (N/A)",
+  LOW_SCORE: "CIBIL score 670 or below",
+  LOW_OUTSTANDING: "Total outstanding ₹1,00,000 or below",
+  HAS_OVERDUE: "Has an overdue account",
+  PROVIDER_ERROR: "Credit bureau did not respond",
+};
 
 // Pill color per status, reusing the brand/emerald/red palette already used across the Leads panel.
 const STATUS_STYLE: Record<LeadStatus, string> = {
@@ -45,6 +55,7 @@ const STATUS_STYLE: Record<LeadStatus, string> = {
   NOT_ELIGIBLE: "bg-red-50 text-red-600 border-red-200",
   BUSY: "bg-violet-50 text-violet-700 border-violet-200",
   RINGING: "bg-amber-50 text-amber-700 border-amber-200",
+  JUNK: "bg-slate-200 text-slate-700 border-slate-300",
 };
 
 // A few muted tints so avatars aren't all one color; picked by a stable hash of the name.
@@ -516,6 +527,32 @@ export function LeadDetailModal({
                   )}
                 </div>
               </div>
+
+              {(lead.cibilScore != null || lead.totalOutstanding != null || lead.status === "JUNK") && (
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Credit check (auto-CRIF)</h3>
+                  <dl className="space-y-2 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-slate-500">CIBIL score</dt>
+                      <dd className="font-semibold text-[#2E2E2E]">{lead.cibilScore ?? "—"}</dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-slate-500">Total outstanding</dt>
+                      <dd className="font-semibold text-[#2E2E2E]">{lead.totalOutstanding != null ? rupees(lead.totalOutstanding) : "—"}</dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-slate-500">Overdue amount</dt>
+                      <dd className={`font-semibold ${lead.overdueAmount ? "text-red-600" : "text-[#2E2E2E]"}`}>{lead.overdueAmount != null ? rupees(lead.overdueAmount) : "—"}</dd>
+                    </div>
+                  </dl>
+                  {lead.status === "JUNK" && lead.qualificationReason && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">Why it&apos;s junk</p>
+                      <p className="text-xs text-slate-700">{QUALIFICATION_REASON_LABEL[lead.qualificationReason] || lead.qualificationReason}</p>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Requirement</h3>
