@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import type { Lead, LeadStatus } from "@/lib/leads";
+import { junkReasons, QUALIFICATION_REASON_LABEL } from "@/lib/leadQualification";
 import { isStale, leadScore } from "@/lib/leadScore";
 
 const STATUS_LABEL: Record<LeadStatus, string> = {
@@ -35,15 +36,6 @@ const STATUS_LABEL: Record<LeadStatus, string> = {
   JUNK: "Junk",
 };
 const STATUSES = Object.keys(STATUS_LABEL) as LeadStatus[];
-
-// Why a junk lead failed the website's auto-CRIF gate (lib/crifLead.ts in the website repo).
-const QUALIFICATION_REASON_LABEL: Record<string, string> = {
-  NO_REPORT: "No CRIF report found (N/A)",
-  LOW_SCORE: "CIBIL score 670 or below",
-  LOW_OUTSTANDING: "Total outstanding ₹1,00,000 or below",
-  HAS_OVERDUE: "Has an overdue account",
-  PROVIDER_ERROR: "Credit bureau did not respond",
-};
 
 // Pill color per status, reusing the brand/emerald/red palette already used across the Leads panel.
 const STATUS_STYLE: Record<LeadStatus, string> = {
@@ -101,6 +93,8 @@ export function LeadDetailModal({
   onNext,
   onPatch,
   onDelete,
+  onOpenReport,
+  openingReportId,
 }: {
   lead: Lead;
   isAdmin: boolean;
@@ -111,6 +105,8 @@ export function LeadDetailModal({
   onNext: (() => void) | null;
   onPatch: (body: object) => void;
   onDelete: () => void;
+  onOpenReport?: (reportId: string) => void;
+  openingReportId?: string | null;
 }) {
   const [showMore, setShowMore] = useState(false);
   const [remarkDraft, setRemarkDraft] = useState("");
@@ -548,7 +544,13 @@ export function LeadDetailModal({
                   {lead.status === "JUNK" && lead.qualificationReason && (
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
                       <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">Why it&apos;s junk</p>
-                      <p className="text-xs text-slate-700">{QUALIFICATION_REASON_LABEL[lead.qualificationReason] || lead.qualificationReason}</p>
+                      <ul className="space-y-1">
+                        {junkReasons(lead).map((r) => (
+                          <li key={r} className="text-xs text-slate-700 flex items-start gap-1.5">
+                            <span className="text-red-500 leading-[1.1]">•</span> {QUALIFICATION_REASON_LABEL[r] || r}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   )}
                 </div>
@@ -590,11 +592,20 @@ export function LeadDetailModal({
                 <div className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-2">
                   <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">CIBIL reports</h3>
                   {lead.reports.slice(0, 3).map((r) => (
-                    <div key={r.id} className="flex items-center justify-between gap-2 text-xs">
-                      <span className="text-slate-600 truncate">{r.bureau?.toUpperCase()} · {fmtDate(r.createdAt)}</span>
-                      <span className="font-bold text-[#2E2E2E] shrink-0">{r.creditScore ?? "—"}</span>
-                    </div>
+                    <button
+                      key={r.id}
+                      onClick={() => onOpenReport?.(r.id)}
+                      disabled={!onOpenReport || openingReportId === r.id}
+                      className="w-full flex items-center justify-between gap-2 text-xs bg-[#FF5A00]/10 hover:bg-[#FF5A00]/20 rounded-xl px-3 py-2 cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="text-slate-700 font-semibold truncate flex items-center gap-1.5">
+                        {openingReportId === r.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                        {r.bureau?.toUpperCase()} · {fmtDate(r.createdAt)}
+                      </span>
+                      <span className="font-bold text-[#2E2E2E] shrink-0">{r.creditScore ?? "—"} · View</span>
+                    </button>
                   ))}
+                  {lead.reports.length > 3 && <span className="text-[11px] text-slate-500">+{lead.reports.length - 3} more</span>}
                 </div>
               )}
             </div>

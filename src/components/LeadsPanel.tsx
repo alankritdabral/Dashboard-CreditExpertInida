@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, BellRing, Download, FileText, Flame, Loader2, Phone, RefreshCw, Search, Trash2, Users, X } from "lucide-react";
 import type { Lead, LeadStatus } from "@/lib/leads";
+import { QUALIFICATION_REASONS, QUALIFICATION_REASON_LABEL } from "@/lib/leadQualification";
 import { leadKinds, LEAD_KIND_LABEL, type LeadKind } from "@/lib/leadKinds";
 import { downloadLeadsExcel } from "@/lib/leadExport";
 import { isStale, leadScore } from "@/lib/leadScore";
@@ -56,6 +57,11 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"hot" | "newest" | "oldest" | "salary">("newest");
   const [statusF, setStatusF] = useState<"all" | LeadStatus>("all");
+  // junk-only: which "why it's junk" reasons are picked, and whether to show those or everything except them
+  const [selectedReasons, setSelectedReasons] = useState<Set<string>>(new Set());
+  const [reasonInvert, setReasonInvert] = useState(false);
+  const [reasonMenuOpen, setReasonMenuOpen] = useState(false);
+  const reasonMenuRef = useRef<HTMLDivElement>(null);
   const [tierF, setTierF] = useState<"all" | "hot">("all");
   const [kindTab, setKindTab] = useState<KindTab>("all");
   const [reportOnly, setReportOnly] = useState(false);
@@ -220,6 +226,21 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
 
   const askDelete = (ids: string[], label: string) => setConfirmDelete({ ids, label });
 
+  // Close the reason menu on an outside click or Escape.
+  useEffect(() => {
+    if (!reasonMenuOpen) return;
+    const onClick = (e: MouseEvent) => {
+      if (reasonMenuRef.current && !reasonMenuRef.current.contains(e.target as Node)) setReasonMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setReasonMenuOpen(false);
+    document.addEventListener("mousedown", onClick);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [reasonMenuOpen]);
+
   useEffect(() => {
     if (!confirmDelete) return;
     const esc = (e: KeyboardEvent) => e.key === "Escape" && setConfirmDelete(null);
@@ -305,6 +326,13 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   // same way a mail client keeps spam out of the inbox count.
   const nonJunkLeads = useMemo(() => leads.filter((l) => l.status !== "JUNK"), [leads]);
   const junkCount = leads.length - nonJunkLeads.length;
+  const junkLeads = useMemo(() => leads.filter((l) => l.status === "JUNK"), [leads]);
+  // How many junk leads failed the auto-CRIF gate for each reason, so the Junk tab can filter by why.
+  const reasonCount = useMemo(() => {
+    const c: Record<string, number> = {};
+    for (const l of junkLeads) if (l.qualificationReason) c[l.qualificationReason] = (c[l.qualificationReason] || 0) + 1;
+    return c;
+  }, [junkLeads]);
 
   const kinds = useMemo(() => new Map(nonJunkLeads.map((l) => [l.id, leadKinds(l)])), [nonJunkLeads]);
   const kindCount = useMemo(() => {
@@ -317,7 +345,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
 
   // Everywhere else filters nonJunkLeads; only the Junk status filter itself reaches into the
   // full list to show the leads that got routed there.
-  const filterBase = useMemo(() => (statusF === "JUNK" ? leads.filter((l) => l.status === "JUNK") : nonJunkLeads), [leads, nonJunkLeads, statusF]);
+  const filterBase = useMemo(() => (statusF === "JUNK" ? junkLeads : nonJunkLeads), [junkLeads, nonJunkLeads, statusF]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -327,6 +355,10 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (filter === "unassigned" && l.assignedToEmail) return false;
       if (filter !== "all" && filter !== "unassigned" && l.assignedToEmail !== filter) return false;
       if (statusF !== "all" && statusF !== "JUNK" && l.status !== statusF) return false;
+      if (statusF === "JUNK" && selectedReasons.size > 0) {
+        const picked = !!l.qualificationReason && selectedReasons.has(l.qualificationReason);
+        if (reasonInvert ? picked : !picked) return false;
+      }
       if (kindTab !== "all" && !kinds.get(l.id)?.includes(kindTab)) return false;
       if (reportOnly && !l.reports.length) return false;
       if (tierF === "hot" && scored.get(l.id)?.tier !== "hot") return false;
@@ -340,7 +372,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (sort === "hot") return (scored.get(b.id)?.score ?? 0) - (scored.get(a.id)?.score ?? 0) || t(b) - t(a);
       return t(b) - t(a);
     });
-  }, [filterBase, filter, query, sort, statusF, tierF, range, scored, now, kindTab, reportOnly, kinds]);
+  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, tierF, range, scored, now, kindTab, reportOnly, kinds]);
 
   const stats = useMemo(() => {
     const today = new Date(now).setHours(0, 0, 0, 0);
@@ -460,7 +492,12 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
           <option value="7d">Last 7 days</option>
           <option value="30d">Last 30 days</option>
         </select>
-        <select value={statusF} onChange={(e) => setStatusF(e.target.value as typeof statusF)} className={`${field} flex-1 min-w-[9.5rem] sm:flex-none`} aria-label="Status">
+        <select
+          value={statusF}
+          onChange={(e) => { setStatusF(e.target.value as typeof statusF); setSelectedReasons(new Set()); setReasonInvert(false); }}
+          className={`${field} flex-1 min-w-[9.5rem] sm:flex-none`}
+          aria-label="Status"
+        >
           <option value="all">Any status</option>
           {STATUSES.map((st) => (
             <option key={st} value={st}>
@@ -468,6 +505,84 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
             </option>
           ))}
         </select>
+        {statusF === "JUNK" && (
+          <div className="relative" ref={reasonMenuRef}>
+            <button
+              type="button"
+              onClick={() => setReasonMenuOpen((v) => !v)}
+              aria-haspopup="listbox"
+              aria-expanded={reasonMenuOpen}
+              className={`${field} flex-1 min-w-[11rem] sm:flex-none inline-flex items-center justify-between gap-2 cursor-pointer`}
+            >
+              <span className="truncate">
+                {selectedReasons.size === 0
+                  ? "Any reason it's junk"
+                  : `${reasonInvert ? "Not: " : ""}${selectedReasons.size} reason${selectedReasons.size > 1 ? "s" : ""}`}
+              </span>
+              <span className="text-slate-400">▾</span>
+            </button>
+            {reasonMenuOpen && (
+              <div
+                role="listbox"
+                className="absolute z-20 mt-1 w-72 max-w-[85vw] bg-white border border-slate-200 rounded-xl shadow-lg p-2 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2 px-1 pb-1 border-b border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedReasons(new Set(QUALIFICATION_REASONS))}
+                    className="text-[11px] font-bold text-[#FF5A00] cursor-pointer"
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedReasons(new Set())}
+                    className="text-[11px] font-bold text-slate-500 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+                {QUALIFICATION_REASONS.map((r) => {
+                  const on = selectedReasons.has(r);
+                  return (
+                    <label
+                      key={r}
+                      className="flex items-center gap-2 px-1 py-1.5 rounded-lg hover:bg-slate-50 cursor-pointer text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() =>
+                          setSelectedReasons((prev) => {
+                            const n = new Set(prev);
+                            if (n.has(r)) n.delete(r);
+                            else n.add(r);
+                            return n;
+                          })
+                        }
+                        className="w-4 h-4 accent-[#FF5A00] shrink-0"
+                      />
+                      <span className="flex-1 text-slate-800">{QUALIFICATION_REASON_LABEL[r]}</span>
+                      <span className="text-[11px] text-slate-400 shrink-0">({reasonCount[r] || 0})</span>
+                    </label>
+                  );
+                })}
+                <div className="border-t border-slate-100 pt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReasonInvert((v) => !v)}
+                    aria-pressed={reasonInvert}
+                    className={`w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
+                      reasonInvert ? "bg-[#2E2E2E] text-white border-[#2E2E2E]" : "bg-white text-slate-700 border-slate-200"
+                    }`}
+                  >
+                    {reasonInvert ? "Showing: all EXCEPT picked reasons" : "Show all except picked reasons"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <button
           onClick={() => setTierF((t) => (t === "hot" ? "all" : "hot"))}
           aria-pressed={tierF === "hot"}
@@ -486,9 +601,19 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
         >
           <FileText className="w-3.5 h-3.5" /> Has CIBIL report
         </button>
-        {(statusF !== "all" || tierF !== "all" || range !== "all" || query || reportOnly || kindTab !== "all" || filter !== "all") && (
+        {(statusF !== "all" || selectedReasons.size > 0 || tierF !== "all" || range !== "all" || query || reportOnly || kindTab !== "all" || filter !== "all") && (
           <button
-            onClick={() => { setStatusF("all"); setTierF("all"); setRange("all"); setQuery(""); setReportOnly(false); setKindTab("all"); setFilter("all"); }}
+            onClick={() => {
+              setStatusF("all");
+              setSelectedReasons(new Set());
+              setReasonInvert(false);
+              setTierF("all");
+              setRange("all");
+              setQuery("");
+              setReportOnly(false);
+              setKindTab("all");
+              setFilter("all");
+            }}
             className="min-h-[44px] px-3 text-xs font-bold text-[#FF5A00] cursor-pointer"
           >
             Reset filters
@@ -842,6 +967,8 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
               setDetailId(null);
               askDelete([lead.id], lead.name);
             }}
+            onOpenReport={(reportId) => openReport(lead.id, reportId)}
+            openingReportId={openingReport}
           />
         );
       })()}
