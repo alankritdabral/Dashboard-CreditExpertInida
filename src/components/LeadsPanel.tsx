@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, BellRing, Download, FileText, Flame, Loader2, Phone, RefreshCw, Search, Trash2, Users, X } from "lucide-react";
 import type { Lead, LeadStatus } from "@/lib/leads";
-import { QUALIFICATION_REASONS, QUALIFICATION_REASON_LABEL } from "@/lib/leadQualification";
+import { QUALIFICATION_REASONS, QUALIFICATION_REASON_LABEL, junkReasons } from "@/lib/leadQualification";
 import { leadKinds, LEAD_KIND_LABEL, type LeadKind } from "@/lib/leadKinds";
 import { downloadLeadsExcel } from "@/lib/leadExport";
 import { isStale, leadScore } from "@/lib/leadScore";
@@ -748,6 +748,23 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                     </span>
                     {!l.assignedToName && <span className="text-[10px] font-bold uppercase tracking-wide bg-red-50 text-red-600 rounded-full px-2 py-0.5">Unassigned</span>}
                   </div>
+                  {l.status === "JUNK" && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {junkReasons(l).map((r) => (
+                        <span key={r} className="text-[10px] font-bold uppercase tracking-wide bg-red-50 text-red-600 rounded-full px-2 py-0.5">
+                          {QUALIFICATION_REASON_LABEL[r] || r}
+                        </span>
+                      ))}
+                      {l.reports.length === 0 && l.cibilScore != null && (
+                        <span className="text-[11px] text-slate-600">
+                          {l.bureau ? `${l.bureau.toUpperCase()} ` : ""}CIBIL {l.cibilScore}
+                          {l.totalOutstanding != null ? ` · Outstanding ${rupees(l.totalOutstanding)}` : ""}
+                          {l.overdueAmount != null && l.overdueAmount > 0 ? ` · Overdue ${rupees(l.overdueAmount)}` : ""}
+                          {" "}(auto-gate summary, no saved report)
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {l.assignedToEmail && (
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <span
