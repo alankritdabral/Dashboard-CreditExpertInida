@@ -62,6 +62,9 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   const [reasonInvert, setReasonInvert] = useState(false);
   const [reasonMenuOpen, setReasonMenuOpen] = useState(false);
   const reasonMenuRef = useRef<HTMLDivElement>(null);
+  // junk-only: show only leads whose CIBIL score is at/above this, editable (default 600)
+  const [minScoreOn, setMinScoreOn] = useState(false);
+  const [minScore, setMinScore] = useState(600);
   const [tierF, setTierF] = useState<"all" | "hot">("all");
   const [kindTab, setKindTab] = useState<KindTab>("all");
   const [reportOnly, setReportOnly] = useState(false);
@@ -208,6 +211,37 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
     if (!window.confirm(`Assign ${l.name} to ${emp?.name || email}?\n\nThe customer and ${emp?.name || "the employee"} will each get a WhatsApp message, same as a website lead.`)) return;
     await patch(l.id, { assignTo: email });
     setNotice(`${l.name} assigned to ${emp?.name || email}. WhatsApp messages sent.`);
+  };
+
+  // Junk lead -> picks a random active employee, assigns it to them, and moves it back to New.
+  const autoAssignJunk = async (l: Lead) => {
+    if (!employees.length) return setError("No active employees to assign to");
+    const emp = employees[Math.floor(Math.random() * employees.length)];
+    if (!window.confirm(`Move ${l.name} out of Junk and assign to ${emp.name} as a new lead?`)) return;
+    setBusyId(l.id);
+    setError("");
+    try {
+      const r1 = await fetch(`/api/leads/${l.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "NEW" }),
+      });
+      const d1 = await r1.json();
+      if (!d1.success) throw new Error(d1.error || "Could not update status");
+      const r2 = await fetch(`/api/leads/${l.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assignTo: emp.email }),
+      });
+      const d2 = await r2.json();
+      if (!d2.success) throw new Error(d2.error || "Could not assign");
+      setLeads((prev) => prev.map((x) => (x.id === l.id ? d2.lead : x)));
+      setNotice(`${l.name} moved out of Junk and assigned to ${emp.name}. WhatsApp messages sent.`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusyId(null);
+    }
   };
 
   // Exports what is on screen (after the tab and filters), or only the ticked leads if any are ticked.
@@ -359,6 +393,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
         const picked = !!l.qualificationReason && selectedReasons.has(l.qualificationReason);
         if (reasonInvert ? picked : !picked) return false;
       }
+      if (statusF === "JUNK" && minScoreOn && !(l.cibilScore != null && l.cibilScore >= minScore)) return false;
       if (kindTab !== "all" && !kinds.get(l.id)?.includes(kindTab)) return false;
       if (reportOnly && !l.reports.length) return false;
       if (tierF === "hot" && scored.get(l.id)?.tier !== "hot") return false;
@@ -372,7 +407,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (sort === "hot") return (scored.get(b.id)?.score ?? 0) - (scored.get(a.id)?.score ?? 0) || t(b) - t(a);
       return t(b) - t(a);
     });
-  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, tierF, range, scored, now, kindTab, reportOnly, kinds]);
+  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, range, scored, now, kindTab, reportOnly, kinds]);
 
   const stats = useMemo(() => {
     const today = new Date(now).setHours(0, 0, 0, 0);
@@ -494,7 +529,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
         </select>
         <select
           value={statusF}
-          onChange={(e) => { setStatusF(e.target.value as typeof statusF); setSelectedReasons(new Set()); setReasonInvert(false); }}
+          onChange={(e) => { setStatusF(e.target.value as typeof statusF); setSelectedReasons(new Set()); setReasonInvert(false); setMinScoreOn(false); }}
           className={`${field} flex-1 min-w-[9.5rem] sm:flex-none`}
           aria-label="Status"
         >
@@ -581,6 +616,32 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                 </div>
               </div>
             )}
+          </div>
+        )}
+        {statusF === "JUNK" && (
+          <div
+            className={`min-h-[44px] px-3 inline-flex items-center gap-2 rounded-xl text-xs font-bold border ${
+              minScoreOn ? "bg-[#2E2E2E] text-white border-[#2E2E2E]" : "bg-white text-slate-700 border-slate-200"
+            }`}
+          >
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={minScoreOn}
+                onChange={(e) => setMinScoreOn(e.target.checked)}
+                className="w-4 h-4 accent-[#FF5A00]"
+              />
+              CIBIL ≥
+            </label>
+            <input
+              type="number"
+              value={minScore}
+              onChange={(e) => setMinScore(Number(e.target.value) || 0)}
+              className={`w-16 rounded-lg border px-1.5 py-1 text-xs font-bold ${
+                minScoreOn ? "bg-white text-slate-800 border-slate-300" : "bg-slate-50 text-slate-700 border-slate-200"
+              }`}
+              aria-label="Minimum CIBIL score"
+            />
           </div>
         )}
         <button
@@ -733,7 +794,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                     )}
                   </button>
                   <p className="text-xs text-slate-600">
-                    {l.requirement} · Salary {rupees(l.netSalary)} · EMI {rupees(l.ongoingEmi)}
+                    {l.requirement} · Salary {rupees(l.netSalary)} · EMI {rupees(l.ongoingEmi)} · Outstanding {rupees(l.totalOutstanding)}
                     {l.city ? ` · ${l.city}` : ""}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -758,7 +819,6 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                       {l.reports.length === 0 && l.cibilScore != null && (
                         <span className="text-[11px] text-slate-600">
                           {l.bureau ? `${l.bureau.toUpperCase()} ` : ""}CIBIL {l.cibilScore}
-                          {l.totalOutstanding != null ? ` · Outstanding ${rupees(l.totalOutstanding)}` : ""}
                           {l.overdueAmount != null && l.overdueAmount > 0 ? ` · Overdue ${rupees(l.overdueAmount)}` : ""}
                           {" "}(auto-gate summary, no saved report)
                         </span>
@@ -879,6 +939,16 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                   >
                     <FileText className="w-3.5 h-3.5" /> View details
                   </button>
+                  {isAdmin && l.status === "JUNK" && (
+                    <button
+                      type="button"
+                      onClick={() => autoAssignJunk(l)}
+                      disabled={busyId === l.id}
+                      className="min-h-[44px] px-4 inline-flex items-center justify-center gap-1.5 bg-[#FF5A00] hover:bg-[#e65100] text-white text-xs font-bold rounded-xl cursor-pointer flex-1 sm:flex-none xl:w-44 disabled:opacity-60"
+                    >
+                      <Users className="w-3.5 h-3.5" /> Auto-assign
+                    </button>
+                  )}
                   {isAdmin && (
                     <select
                       value={l.assignedToEmail || ""}
