@@ -71,7 +71,10 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [range, setRange] = useState<"all" | "today" | "7d" | "30d">("all");
+  const [range, setRange] = useState<"all" | "today" | "yesterday" | "7d" | "30d" | "date" | "range">("all");
+  const [rangeDate, setRangeDate] = useState(""); // for range === "date"
+  const [rangeFrom, setRangeFrom] = useState(""); // for range === "range"
+  const [rangeTo, setRangeTo] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [viewingReport, setViewingReport] = useState<any | null>(null);
   const [openingReport, setOpeningReport] = useState<string | null>(null);
@@ -384,7 +387,24 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     const startOfToday = new Date(now).setHours(0, 0, 0, 0);
-    const since = range === "today" ? startOfToday : range === "7d" ? now - 7 * 86400000 : range === "30d" ? now - 30 * 86400000 : 0;
+    let since = 0;
+    let until = Infinity;
+    if (range === "today") {
+      since = startOfToday;
+    } else if (range === "yesterday") {
+      since = startOfToday - 86400000;
+      until = startOfToday;
+    } else if (range === "7d") {
+      since = now - 7 * 86400000;
+    } else if (range === "30d") {
+      since = now - 30 * 86400000;
+    } else if (range === "date" && rangeDate) {
+      since = new Date(rangeDate).setHours(0, 0, 0, 0);
+      until = since + 86400000;
+    } else if (range === "range" && (rangeFrom || rangeTo)) {
+      since = rangeFrom ? new Date(rangeFrom).setHours(0, 0, 0, 0) : 0;
+      until = rangeTo ? new Date(rangeTo).setHours(0, 0, 0, 0) + 86400000 : Infinity;
+    }
     const list = filterBase.filter((l) => {
       if (filter === "unassigned" && l.assignedToEmail) return false;
       if (filter !== "all" && filter !== "unassigned" && l.assignedToEmail !== filter) return false;
@@ -397,7 +417,10 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (kindTab !== "all" && !kinds.get(l.id)?.includes(kindTab)) return false;
       if (reportOnly && !l.reports.length) return false;
       if (tierF === "hot" && scored.get(l.id)?.tier !== "hot") return false;
-      if (since && (!l.createdAt || new Date(l.createdAt).getTime() < since)) return false;
+      if (since || until < Infinity) {
+        const t = l.createdAt ? new Date(l.createdAt).getTime() : NaN;
+        if (!Number.isFinite(t) || t < since || t >= until) return false;
+      }
       return !q || `${l.name} ${l.phone} ${l.requirement} ${l.assignedToName || ""}`.toLowerCase().includes(q);
     });
     const t = (l: Lead) => (l.createdAt ? new Date(l.createdAt).getTime() : 0);
@@ -407,7 +430,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (sort === "hot") return (scored.get(b.id)?.score ?? 0) - (scored.get(a.id)?.score ?? 0) || t(b) - t(a);
       return t(b) - t(a);
     });
-  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, range, scored, now, kindTab, reportOnly, kinds]);
+  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, range, rangeDate, rangeFrom, rangeTo, scored, now, kindTab, reportOnly, kinds]);
 
   const stats = useMemo(() => {
     const today = new Date(now).setHours(0, 0, 0, 0);
@@ -524,9 +547,39 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
         <select value={range} onChange={(e) => setRange(e.target.value as typeof range)} className={`${field} flex-1 min-w-[9.5rem] sm:flex-none`} aria-label="Date range">
           <option value="all">Any date</option>
           <option value="today">Today</option>
+          <option value="yesterday">Yesterday</option>
           <option value="7d">Last 7 days</option>
           <option value="30d">Last 30 days</option>
+          <option value="date">Specific date…</option>
+          <option value="range">Date range…</option>
         </select>
+        {range === "date" && (
+          <input
+            type="date"
+            value={rangeDate}
+            onChange={(e) => setRangeDate(e.target.value)}
+            className={`${field} flex-1 min-w-[9.5rem] sm:flex-none`}
+            aria-label="Pick a date"
+          />
+        )}
+        {range === "range" && (
+          <>
+            <input
+              type="date"
+              value={rangeFrom}
+              onChange={(e) => setRangeFrom(e.target.value)}
+              className={`${field} flex-1 min-w-[8rem] sm:flex-none`}
+              aria-label="From date"
+            />
+            <input
+              type="date"
+              value={rangeTo}
+              onChange={(e) => setRangeTo(e.target.value)}
+              className={`${field} flex-1 min-w-[8rem] sm:flex-none`}
+              aria-label="To date"
+            />
+          </>
+        )}
         <select
           value={statusF}
           onChange={(e) => { setStatusF(e.target.value as typeof statusF); setSelectedReasons(new Set()); setReasonInvert(false); setMinScoreOn(false); }}
@@ -670,6 +723,9 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
               setReasonInvert(false);
               setTierF("all");
               setRange("all");
+              setRangeDate("");
+              setRangeFrom("");
+              setRangeTo("");
               setQuery("");
               setReportOnly(false);
               setKindTab("all");
