@@ -2,7 +2,7 @@
 
 import { createPortal } from "react-dom";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, BellRing, Download, FileText, Flame, Loader2, Phone, RefreshCw, Search, Trash2, Users, X } from "lucide-react";
+import { AlertTriangle, BellRing, Download, FileText, Flame, Landmark, Loader2, Phone, RefreshCw, Search, Trash2, Users, X } from "lucide-react";
 import type { Lead, LeadStatus } from "@/lib/leads";
 import { QUALIFICATION_REASONS, QUALIFICATION_REASON_LABEL, junkReasons } from "@/lib/leadQualification";
 import { leadKinds, LEAD_KIND_LABEL, type LeadKind } from "@/lib/leadKinds";
@@ -10,6 +10,7 @@ import { downloadLeadsExcel } from "@/lib/leadExport";
 import { isStale, leadScore } from "@/lib/leadScore";
 import { CreditReportDashboard } from "@/components/CreditReportDashboard";
 import { LeadDetailModal } from "@/components/LeadDetailModal";
+import type { LoginSheetMatch } from "@/lib/loginSheetLookup";
 
 const STATUS_LABEL: Record<LeadStatus, string> = {
   NEW: "New",
@@ -43,6 +44,9 @@ type KindTab = "all" | LeadKind;
 const fmtDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 const rupees = (n: number | null) => (n == null ? "—" : `₹${n.toLocaleString("en-IN")}`);
+// Matches the login-sheet lookup's own normalization server-side, so a lead's phone always
+// finds its entry regardless of how it was typed (+91, spaces, etc.).
+const phoneKey = (phone: string) => phone.replace(/\D/g, "").slice(-10);
 
 const SEEN_KEY = "leads:lastSeenAssignedAt";
 
@@ -68,6 +72,8 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   const [tierF, setTierF] = useState<"all" | "hot">("all");
   const [kindTab, setKindTab] = useState<KindTab>("all");
   const [reportOnly, setReportOnly] = useState(false);
+  const [loginSheet, setLoginSheet] = useState<Record<string, LoginSheetMatch>>({});
+  const [loginSheetOnly, setLoginSheetOnly] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -168,6 +174,17 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
     } finally {
       if (!silent) setLoading(false);
     }
+  }, []);
+
+  // HRMS Login Sheet cross-reference: changes much less often than leads, so it's fetched once
+  // (not on every poll) and keyed by phone for an O(1) lookup per lead card.
+  useEffect(() => {
+    fetch("/api/leads/login-sheet", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.success) setLoginSheet(data.matches || {});
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -416,6 +433,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (statusF === "JUNK" && minScoreOn && !(l.cibilScore != null && l.cibilScore >= minScore)) return false;
       if (kindTab !== "all" && !kinds.get(l.id)?.includes(kindTab)) return false;
       if (reportOnly && !l.reports.length) return false;
+      if (loginSheetOnly && !loginSheet[phoneKey(l.phone)]) return false;
       if (tierF === "hot" && scored.get(l.id)?.tier !== "hot") return false;
       if (since || until < Infinity) {
         const t = l.createdAt ? new Date(l.createdAt).getTime() : NaN;
@@ -430,7 +448,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (sort === "hot") return (scored.get(b.id)?.score ?? 0) - (scored.get(a.id)?.score ?? 0) || t(b) - t(a);
       return t(b) - t(a);
     });
-  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, range, rangeDate, rangeFrom, rangeTo, scored, now, kindTab, reportOnly, kinds]);
+  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, range, rangeDate, rangeFrom, rangeTo, scored, now, kindTab, reportOnly, loginSheetOnly, loginSheet, kinds]);
 
   const stats = useMemo(() => {
     const today = new Date(now).setHours(0, 0, 0, 0);
@@ -715,7 +733,17 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
         >
           <FileText className="w-3.5 h-3.5" /> Has CIBIL report
         </button>
-        {(statusF !== "all" || selectedReasons.size > 0 || tierF !== "all" || range !== "all" || query || reportOnly || kindTab !== "all" || filter !== "all") && (
+        <button
+          onClick={() => setLoginSheetOnly((v) => !v)}
+          aria-pressed={loginSheetOnly}
+          title="Only leads that have a row in the HRMS Login Sheet (a file was sent to a bank)"
+          className={`min-h-[44px] px-4 inline-flex items-center gap-1.5 rounded-xl text-xs font-bold cursor-pointer border ${
+            loginSheetOnly ? "bg-[#FF5A00] text-white border-[#FF5A00]" : "bg-white text-slate-700 border-slate-200"
+          }`}
+        >
+          <Landmark className="w-3.5 h-3.5" /> In login sheet
+        </button>
+        {(statusF !== "all" || selectedReasons.size > 0 || tierF !== "all" || range !== "all" || query || reportOnly || loginSheetOnly || kindTab !== "all" || filter !== "all") && (
           <button
             onClick={() => {
               setStatusF("all");
@@ -728,6 +756,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
               setRangeTo("");
               setQuery("");
               setReportOnly(false);
+              setLoginSheetOnly(false);
               setKindTab("all");
               setFilter("all");
             }}
@@ -849,6 +878,14 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                       <span className="ml-2 align-middle text-[10px] font-bold uppercase tracking-wide bg-[#FF5A00] text-white rounded-full px-2 py-0.5">New</span>
                     )}
                   </button>
+                  {loginSheet[phoneKey(l.phone)]?.pan[0] && (
+                    <span
+                      title="PAN on file in the HRMS Login Sheet"
+                      className="inline-flex items-center gap-1 text-[11px] font-mono font-bold tracking-wide bg-slate-100 text-slate-700 rounded px-1.5 py-0.5"
+                    >
+                      <Landmark className="w-3 h-3" /> PAN {loginSheet[phoneKey(l.phone)].pan[0]}
+                    </span>
+                  )}
                   <p className="text-xs text-slate-600">
                     {l.requirement} · Salary {rupees(l.netSalary)} · EMI {rupees(l.ongoingEmi)} · Outstanding {rupees(l.totalOutstanding)}
                     {l.city ? ` · ${l.city}` : ""}
@@ -962,6 +999,27 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                         </button>
                       ))}
                       {l.reports.length > 3 && <span className="text-[11px] text-slate-500">+{l.reports.length - 3} more</span>}
+                    </div>
+                  )}
+                  {loginSheet[phoneKey(l.phone)] && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <span
+                        title={`PAN: ${loginSheet[phoneKey(l.phone)].pan.join(", ") || "not on file"} · ${loginSheet[phoneKey(l.phone)].banks.join(", ")}`}
+                        className={`inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 ${
+                          loginSheet[phoneKey(l.phone)].statuses.includes("DISBURSED")
+                            ? "bg-emerald-50 text-emerald-700"
+                            : loginSheet[phoneKey(l.phone)].statuses.includes("APPROVED")
+                              ? "bg-blue-50 text-blue-700"
+                              : loginSheet[phoneKey(l.phone)].statuses.includes("LOGIN")
+                                ? "bg-amber-50 text-amber-700"
+                                : loginSheet[phoneKey(l.phone)].statuses.every((s) => s === "REJECT")
+                                  ? "bg-red-50 text-red-600"
+                                  : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        <Landmark className="w-3 h-3" />
+                        In login sheet · {loginSheet[phoneKey(l.phone)].statuses.join(", ")}
+                      </span>
                     </div>
                   )}
                   {l.activity.length > 1 && (
