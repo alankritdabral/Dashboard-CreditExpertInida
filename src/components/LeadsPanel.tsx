@@ -59,7 +59,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   const [busyId, setBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "unassigned" | string>("all");
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<"hot" | "newest" | "oldest" | "salary">("newest");
+  const [sort, setSort] = useState<"hot" | "newest" | "oldest" | "salary" | "noRemarks">("newest");
   const [statusF, setStatusF] = useState<"all" | LeadStatus>("all");
   // junk-only: which "why it's junk" reasons are picked, and whether to show those or everything except them
   const [selectedReasons, setSelectedReasons] = useState<Set<string>>(new Set());
@@ -441,11 +441,15 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       }
       return !q || `${l.name} ${l.phone} ${l.requirement} ${l.assignedToName || ""}`.toLowerCase().includes(q);
     });
-    const t = (l: Lead) => (l.createdAt ? new Date(l.createdAt).getTime() : 0);
+    // Recency for sorting: whichever is later, when the lead was created or last (re)assigned —
+    // so a lead auto-assigned out of Junk reads as a fresh new lead for its new owner, not an old one.
+    const t = (l: Lead) =>
+      Math.max(l.createdAt ? new Date(l.createdAt).getTime() : 0, l.assignedAt ? new Date(l.assignedAt).getTime() : 0);
     return list.sort((a, b) => {
       if (sort === "oldest") return t(a) - t(b);
       if (sort === "salary") return (b.netSalary ?? 0) - (a.netSalary ?? 0) || t(b) - t(a);
       if (sort === "hot") return (scored.get(b.id)?.score ?? 0) - (scored.get(a.id)?.score ?? 0) || t(b) - t(a);
+      if (sort === "noRemarks") return Number(!!a.remarks?.trim()) - Number(!!b.remarks?.trim()) || t(b) - t(a);
       return t(b) - t(a);
     });
   }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, range, rangeDate, rangeFrom, rangeTo, scored, now, kindTab, reportOnly, loginSheetOnly, loginSheet, kinds]);
@@ -561,6 +565,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
           <option value="newest">Sort: Newest first</option>
           <option value="oldest">Sort: Oldest first</option>
           <option value="salary">Sort: Salary high → low</option>
+          <option value="noRemarks">Sort: No remarks first</option>
         </select>
         <select value={range} onChange={(e) => setRange(e.target.value as typeof range)} className={`${field} flex-1 min-w-[9.5rem] sm:flex-none`} aria-label="Date range">
           <option value="all">Any date</option>
