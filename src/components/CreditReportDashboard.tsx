@@ -13,6 +13,11 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
   const basicRef = useRef<HTMLDivElement>(null);
   const loansRef = useRef<HTMLDivElement>(null);
   const eligRef = useRef<HTMLDivElement>(null);
+  const ccNoteRef = useRef<HTMLDivElement>(null);
+  const plOdNoteRef = useRef<HTMLDivElement>(null);
+  const otherNoteRef = useRef<HTMLDivElement>(null);
+  const allNoteRef = useRef<HTMLDivElement>(null);
+  const [isDownloadingNote, setIsDownloadingNote] = useState<"cc" | "plod" | "other" | "all" | null>(null);
   const [isDownloadingImage, setIsDownloadingImage] = useState(false);
   const [isDownloadingSection, setIsDownloadingSection] = useState<string | null>(null);
   const [isPreparingDownload, setIsPreparingDownload] = useState(false);
@@ -20,7 +25,7 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
   const [manualLoans, setManualLoans] = useState<any[]>([]);
 
   const [expandedAccount, setExpandedAccount] = useState<string | null>(null);
-  const [dashboardTab, setDashboardTab] = useState<"enquiries" | "ongoing" | "closed" | "eligibility">("enquiries");
+  const [dashboardTab, setDashboardTab] = useState<"enquiries" | "ongoing" | "closed" | "note" | "eligibility">("enquiries");
   const [loanOverrides, setLoanOverrides] = useState<any>({});
 
   const sessionKey = `report_session_${formData?.pan || "NOPAN"}_${formData?.mobile || "NOMOBILE"}`;
@@ -161,6 +166,33 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
       setIsDownloadingImage(false);
       setIsDownloadingSection(null);
       setIsPreparingDownload(false);
+    }
+  };
+
+  const handleDownloadNoteGroup = async (group: "cc" | "plod" | "other" | "all") => {
+    setIsDownloadingNote(group);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const targetRef = group === "cc" ? ccNoteRef : group === "plod" ? plOdNoteRef : group === "other" ? otherNoteRef : allNoteRef;
+      if (!targetRef.current) {
+        alert("Error: Capture area not found.");
+        return;
+      }
+      const htmlToImage = await import('html-to-image');
+      const names = { cc: 'Credit_Cards', plod: 'PL_OD', other: 'Secured_Other', all: 'All_Loans' };
+      const dataUrl = await htmlToImage.toPng(targetRef.current, {
+        pixelRatio: 2,
+        backgroundColor: '#ffffff'
+      });
+      const link = document.createElement('a');
+      link.download = `CEI_Note_${names[group]}_${formData.firstName || 'Report'}.png`;
+      link.href = dataUrl;
+      link.click();
+    } catch (e) {
+      console.error("Failed to capture note image", e);
+      alert("Failed to download image. See console for details.");
+    } finally {
+      setIsDownloadingNote(null);
     }
   };
 
@@ -400,6 +432,213 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
   const scorePercent = scoreNum ? Math.max(0, Math.min(100, ((scoreNum - 300) / 600) * 100)) : 0;
   const dashArray = `${scorePercent} 100`;
 
+  const renderEmployerPicker = () => (
+    <div ref={employerDropdownRef} className="relative z-10">
+      <label className="text-xs font-semibold text-brand-black/80 mb-1 flex flex-wrap justify-between items-center gap-1">
+        <span>Employer</span>
+        {userOverrides.companyCategory && userOverrides.companyCategory !== 'Unknown' && (
+          <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
+            Tier: {userOverrides.companyCategory}
+          </span>
+        )}
+      </label>
+      <div className="relative">
+        <input
+          type="text"
+          value={employerSearch || userOverrides.employer || formData.employer || ""}
+          onChange={e => {
+            setEmployerSearch(e.target.value);
+            setShowEmployerDropdown(true);
+            setUserOverrides({ ...userOverrides, employer: e.target.value, employerBankCategories: [] });
+          }}
+          onFocus={() => setShowEmployerDropdown(true)}
+          className="w-full bg-white border border-icy-blue rounded-xl px-3 py-2 text-sm focus:border-blue-energy outline-none"
+          placeholder="Search your company..."
+          autoComplete="off"
+        />
+        <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+      </div>
+
+      <AnimatePresence>
+        {showEmployerDropdown && (
+          <motion.div
+            initial={{ opacity: 0, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 5 }}
+            transition={{ duration: 0.1 }}
+            className="absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-white border border-icy-blue rounded-xl shadow-lg z-50 py-1"
+          >
+            {isSearchingEmployer ? (
+              <div className="px-4 py-3 text-sm text-brand-black/70">Searching database...</div>
+            ) : asyncEmployers.length > 0 ? (
+              <>
+                {asyncEmployers.map(e => (
+                  <div
+                    key={e.name}
+                    onClick={() => {
+                      setEmployerSearch(e.name);
+                      setUserOverrides({
+                        ...userOverrides,
+                        employer: e.name,
+                        companyCategory: e.tier,
+                        employerBankCategories: e.bankCategories || []
+                      });
+                      setShowEmployerDropdown(false);
+                    }}
+                    className="px-4 py-2 text-sm text-brand-black/90 cursor-pointer hover:bg-slate-50 border-b border-slate-50 last:border-0 flex justify-between items-center gap-2"
+                  >
+                    <span className="break-words">{e.name}</span>
+                    {e.tier !== 'Unknown' && (
+                      <span className="shrink-0 text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
+                        Tier: {e.tier}
+                      </span>
+                    )}
+                  </div>
+                ))}
+                <div
+                  onClick={() => {
+                    setEmployerSearch(debouncedEmployerSearch || "Unlisted Company");
+                    setUserOverrides({
+                      ...userOverrides,
+                      employer: debouncedEmployerSearch || "Unlisted Company",
+                      companyCategory: "Unknown",
+                      employerBankCategories: []
+                    });
+                    setShowEmployerDropdown(false);
+                  }}
+                  className="px-4 py-2 text-sm font-semibold text-brand-700 cursor-pointer hover:bg-brand-50 border-t border-slate-100 flex justify-between items-center"
+                >
+                  <span>Unlisted Company (Other)</span>
+                </div>
+              </>
+            ) : (
+              <div className="px-4 py-3 text-sm text-brand-black/70 flex flex-col gap-2">
+                {debouncedEmployerSearch.length >= 2 ? "No exact matches found." : "Type to specify company"}
+                {debouncedEmployerSearch.length >= 2 && (
+                  <button
+                    onClick={() => {
+                      setEmployerSearch(debouncedEmployerSearch);
+                      setUserOverrides({
+                        ...userOverrides,
+                        employer: debouncedEmployerSearch,
+                        companyCategory: "Unknown",
+                        employerBankCategories: []
+                      });
+                      setShowEmployerDropdown(false);
+                    }}
+                    className="mt-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-left text-xs font-semibold transition-colors"
+                  >
+                    Use "{debouncedEmployerSearch}" as Unlisted
+                  </button>
+                )}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {(userOverrides.employerBankCategories || []).length > 0 && (
+        <div className="mt-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
+          <p className="text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-2">
+            Company Category by Bank / NBFC
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+            {userOverrides.employerBankCategories.map((b: { key: string; label: string; category: string }) => (
+              <div key={b.key} className="flex justify-between items-center gap-2 text-xs border-b border-slate-100 last:border-0 py-1">
+                <span className="text-slate-600 truncate">{b.label}</span>
+                <span className="font-bold text-slate-900 text-right shrink-0">{b.category}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderNoteGroupTable = (title: string, loans: any[], showPauseSummary?: boolean) => {
+    let totalOutstanding = 0;
+    let totalEmi = 0;
+    const rows = loans.map((loan: any, idx: number) => {
+      const l = loanOverrides[loan.id] || {};
+      const outstanding = l.currentOutstanding !== undefined ? Number(l.currentOutstanding) : Number(loan.currentOutstanding || 0);
+      const emi = l.emi !== undefined ? Number(l.emi) : Number(loan.emi || 0);
+      totalOutstanding += outstanding;
+      totalEmi += emi;
+      return (
+        <div key={`${loan.id}-table-${idx}`} className="grid grid-cols-[28px_minmax(0,1.4fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 py-1.5">
+          <span className="text-sm font-semibold text-[#382F2A]">{idx + 1}.</span>
+          <span className="text-sm font-bold text-[#382F2A] whitespace-nowrap overflow-hidden text-ellipsis block min-w-0">{loan.bankName || 'N/A'}</span>
+          <span className="text-sm font-bold text-[#382F2A] whitespace-nowrap overflow-hidden text-ellipsis block min-w-0">{loan.type || 'N/A'}</span>
+          <span className="text-sm font-bold text-[#382F2A]">₹{Number(loan.originalAmount || 0).toLocaleString('en-IN')}</span>
+          <span className="text-sm font-bold text-[#382F2A]">₹{Math.round(outstanding).toLocaleString('en-IN')}</span>
+          <span className="text-sm font-bold text-[#382F2A]">₹{Math.round(emi).toLocaleString('en-IN')}</span>
+        </div>
+      );
+    });
+
+    return (
+      <div className="bg-white p-6 w-[720px]">
+        <h4 className="text-base font-extrabold text-[#382F2A] mb-4">{title}</h4>
+        <div className="grid grid-cols-[28px_minmax(0,1.4fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 pb-2 mb-2 border-b border-[#EBE6DD]">
+          <span className="text-[10px] uppercase font-bold text-[#8B7C73]">#</span>
+          <span className="text-[10px] uppercase font-bold text-[#8B7C73]">Bank / NBFC</span>
+          <span className="text-[10px] uppercase font-bold text-[#8B7C73]">Type of Loan</span>
+          <span className="text-[10px] uppercase font-bold text-[#8B7C73]">Total Amount</span>
+          <span className="text-[10px] uppercase font-bold text-[#8B7C73]">Outstanding</span>
+          <span className="text-[10px] uppercase font-bold text-[#8B7C73]">EMI</span>
+        </div>
+        {loans.length === 0 && <p className="text-sm text-brand-black/70">No loans in this category.</p>}
+        {rows}
+        {loans.length > 0 && (
+          <div className="grid grid-cols-[28px_minmax(0,1.4fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 pt-3 mt-2 border-t-2 border-[#382F2A]">
+            <span />
+            <span />
+            <span className="text-sm font-extrabold text-[#382F2A]">Total</span>
+            <span />
+            <span className="text-sm font-extrabold text-[#382F2A]">₹{Math.round(totalOutstanding).toLocaleString('en-IN')}</span>
+            <span className="text-sm font-extrabold text-[#382F2A]">₹{Math.round(totalEmi).toLocaleString('en-IN')}</span>
+          </div>
+        )}
+
+        {showPauseSummary && (() => {
+          const SECURED_TYPES = ['Car Loan', 'Home Loan', 'LAP', 'Gold Loan', 'KCC'];
+          const sumFor = (filterFn: (loan: any) => boolean) => mappedAccounts.reduce((acc: { outstanding: number; emi: number }, loan: any) => {
+            const l = loanOverrides[loan.id] || {};
+            if ((l.loanStatus || 'paying') !== 'paying' || !filterFn(loan)) return acc;
+            const outstanding = l.currentOutstanding !== undefined ? Number(l.currentOutstanding) : Number(loan.currentOutstanding || 0);
+            const emi = l.emi !== undefined ? Number(l.emi) : Number(loan.emi || 0);
+            return { outstanding: acc.outstanding + outstanding, emi: acc.emi + emi };
+          }, { outstanding: 0, emi: 0 });
+
+          const plOdTotals = sumFor((loan: any) => loan.type === 'Personal Loan' || loan.type === 'Overdraft');
+          const ccTotals = sumFor((loan: any) => loan.type === 'Credit Card');
+          const securedTotals = sumFor((loan: any) => SECURED_TYPES.includes(loan.type));
+
+          const summaryRow = (key: 'plOdPause' | 'ccPause' | 'securedPause', label: string, totals: { outstanding: number; emi: number }) => (
+            <div key={key} className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-50 last:border-0">
+              <span className="text-sm font-bold text-[#382F2A] flex items-center gap-2">
+                <span className={`inline-flex items-center justify-center w-4 h-4 rounded border ${userOverrides[key] ? 'bg-blue-energy border-blue-energy text-white' : 'border-slate-300'}`}>
+                  {userOverrides[key] ? '✓' : ''}
+                </span>
+                {label}
+              </span>
+              <span className="text-sm font-semibold text-[#382F2A]">Outstanding: ₹{Math.round(totals.outstanding).toLocaleString('en-IN')}</span>
+              <span className="text-sm font-semibold text-[#382F2A]">EMI: ₹{Math.round(totals.emi).toLocaleString('en-IN')}</span>
+            </div>
+          );
+
+          return (
+            <div className="mt-4 pt-3 border-t border-[#EBE6DD]">
+              {summaryRow('ccPause', 'CC Pause', ccTotals)}
+              {summaryRow('plOdPause', 'PL/OD Pause', plOdTotals)}
+              {summaryRow('securedPause', 'Secured Loans Pause', securedTotals)}
+            </div>
+          );
+        })()}
+      </div>
+    );
+  };
+
   return (
     <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="py-2">
       <div ref={captureRef} className="bg-white">
@@ -553,6 +792,7 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
                   { id: 'enquiries', label: 'Recent Enquiries' },
                   { id: 'ongoing', label: 'Ongoing Loans' },
                   { id: 'closed', label: 'Closed Loans' },
+                  { id: 'note', label: 'CIBIL Note' },
                   { id: 'eligibility', label: 'Eligibility Check' }
                 ].map(tab => (
                   <button
@@ -791,6 +1031,269 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
             )}
           </div>
 
+          {(!isPreparingDownload && dashboardTab === 'note') && (
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+              <h4 className="text-lg font-bold text-[#382F2A] mb-4">CIBIL Note</h4>
+
+              <div className="bg-white border border-[#EBE6DD] rounded-3xl p-5 mb-6 shadow-sm">
+                <h4 className="text-sm font-extrabold text-[#382F2A] mb-4">Basic Details</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase font-bold text-[#8B7C73]">Name</p>
+                    <p className="text-sm font-semibold text-[#382F2A] break-words">{`${formData.firstName || ''} ${formData.lastName || ''}`.trim() || 'N/A'}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase font-bold text-[#8B7C73]">Email</p>
+                    <p className="text-sm font-semibold text-[#382F2A] break-all">{contactInfo.latestEmail || 'N/A'}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase font-bold text-[#8B7C73]">PAN</p>
+                    <p className="text-sm font-semibold text-[#382F2A] break-words">{formData.pan ? formData.pan.toUpperCase() : 'N/A'}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase font-bold text-[#8B7C73]">Number</p>
+                    <p className="text-sm font-semibold text-[#382F2A] break-words">{formData.mobile || 'N/A'}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase font-bold text-[#8B7C73]">Date of Birth</p>
+                    <p className="text-sm font-semibold text-[#382F2A] break-words">{formData.dob || 'N/A'}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase font-bold text-[#8B7C73]">Salary</p>
+                    <p className="text-sm font-semibold text-[#382F2A] break-words">
+                      {(userOverrides.netSalary !== undefined ? userOverrides.netSalary : formData.monthlyIncome)
+                        ? `₹${Number(userOverrides.netSalary !== undefined ? userOverrides.netSalary : formData.monthlyIncome).toLocaleString('en-IN')}`
+                        : 'N/A'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border border-icy-blue rounded-2xl p-5 mb-6 max-w-md">
+                {renderEmployerPicker()}
+              </div>
+              {mappedAccounts.length === 0 && (
+                <div className="bg-slate-50 border border-icy-blue rounded-2xl p-4 text-center">
+                  <p className="text-sm font-medium text-brand-black/70">No loans found.</p>
+                </div>
+              )}
+              <div className="space-y-3 mb-6">
+                {[...mappedAccounts].sort((a: any, b: any) => {
+                  const rank = (loan: any) => {
+                    if (loan.type === 'Credit Card') return 0;
+                    if (loan.type === 'Personal Loan' || loan.type === 'Overdraft') return 1;
+                    if (['Car Loan', 'Home Loan', 'LAP', 'Gold Loan', 'KCC'].includes(loan.type)) return 2;
+                    return 3;
+                  };
+                  return rank(a) - rank(b);
+                }).map((loan: any, idx: number) => {
+                  const l = loanOverrides[loan.id] || {};
+                  const loanStatus = l.loanStatus || 'paying';
+                  const excluded = loanStatus !== 'paying';
+                  return (
+                    <div key={`${loan.id}-note-${idx}`} className={`bg-white border rounded-2xl p-4 shadow-sm ${excluded ? 'border-amber-200 bg-amber-50/40' : 'border-[#EBE6DD]'}`}>
+                      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 mb-3 border-b border-slate-100 pb-2">
+                        <p className="font-bold text-sm text-[#382F2A] break-words">{loan.bankName} &mdash; {loan.type}</p>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                          <label className="text-xs font-semibold flex items-center gap-1.5 cursor-pointer text-brand-black/80">
+                            <input
+                              type="radio"
+                              name={`loanStatus-${loan.id}`}
+                              checked={loanStatus === 'paying'}
+                              onChange={() => setLoanOverrides((prev: any) => ({ ...prev, [loan.id]: { ...(prev[loan.id] || {}), loanStatus: 'paying' } }))}
+                              className="w-4 h-4 text-blue-energy accent-blue-energy rounded-full border-slate-300"
+                            />
+                            Paying
+                          </label>
+                          <label className="text-xs font-semibold flex items-center gap-1.5 cursor-pointer text-brand-black/80">
+                            <input
+                              type="radio"
+                              name={`loanStatus-${loan.id}`}
+                              checked={loanStatus === 'guarantor'}
+                              onChange={() => setLoanOverrides((prev: any) => ({ ...prev, [loan.id]: { ...(prev[loan.id] || {}), loanStatus: 'guarantor' } }))}
+                              className="w-4 h-4 text-blue-energy accent-blue-energy rounded-full border-slate-300"
+                            />
+                            Guarantor
+                          </label>
+                          <label className="text-xs font-semibold flex items-center gap-1.5 cursor-pointer text-brand-black/80">
+                            <input
+                              type="radio"
+                              name={`loanStatus-${loan.id}`}
+                              checked={loanStatus === 'notPaying'}
+                              onChange={() => setLoanOverrides((prev: any) => ({ ...prev, [loan.id]: { ...(prev[loan.id] || {}), loanStatus: 'notPaying' } }))}
+                              className="w-4 h-4 text-blue-energy accent-blue-energy rounded-full border-slate-300"
+                            />
+                            Not Paying
+                          </label>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <div className="min-w-0">
+                          <label className="text-[10px] uppercase font-bold text-[#8B7C73]">Bank / NBFC</label>
+                          <p className="text-sm font-semibold text-[#382F2A] break-words px-0 py-1.5">{loan.bankName || 'N/A'}</p>
+                        </div>
+                        <div className="min-w-0">
+                          <label className="text-[10px] uppercase font-bold text-[#8B7C73]">Type of Loan</label>
+                          <p className="text-sm font-semibold text-[#382F2A] break-words px-0 py-1.5">{loan.type || 'N/A'}</p>
+                        </div>
+                        <div className="min-w-0">
+                          <label className="text-[10px] uppercase font-bold text-[#8B7C73]">Total Amount</label>
+                          <p className="text-sm font-semibold text-[#382F2A] break-words px-0 py-1.5">₹{Number(loan.originalAmount || 0).toLocaleString('en-IN')}</p>
+                        </div>
+                        <div className="min-w-0">
+                          <label className="text-[10px] uppercase font-bold text-[#8B7C73]">Outstanding</label>
+                          <input
+                            type="number"
+                            value={l.currentOutstanding !== undefined ? l.currentOutstanding : (loan.currentOutstanding || "")}
+                            onChange={e => setLoanOverrides((prev: any) => ({ ...prev, [loan.id]: { ...(prev[loan.id] || {}), currentOutstanding: e.target.value } }))}
+                            className="w-full bg-[#FAF8F5] border border-[#EBE6DD] rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-energy"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label className="text-[10px] uppercase font-bold text-[#8B7C73]">EMI</label>
+                          <input
+                            type="number"
+                            value={l.emi !== undefined ? l.emi : (loan.emi || "")}
+                            onChange={e => setLoanOverrides((prev: any) => ({ ...prev, [loan.id]: { ...(prev[loan.id] || {}), emi: e.target.value } }))}
+                            className="w-full bg-[#FAF8F5] border border-[#EBE6DD] rounded-lg px-2 py-1.5 text-xs outline-none focus:border-blue-energy"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {mappedAccounts.length > 0 && (
+                <div className="bg-[#FAF8F5] border border-[#EBE6DD] rounded-2xl p-4 flex flex-wrap gap-6">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider font-semibold text-[#8B7C73]">Total Outstanding (excl. Guarantor/Not Paying)</p>
+                    <p className="text-lg font-bold text-[#382F2A]">
+                      ₹{mappedAccounts.reduce((sum: number, loan: any) => {
+                        const l = loanOverrides[loan.id] || {};
+                        if ((l.loanStatus || 'paying') !== 'paying') return sum;
+                        const outstanding = l.currentOutstanding !== undefined ? Number(l.currentOutstanding) : Number(loan.currentOutstanding || 0);
+                        return sum + outstanding;
+                      }, 0).toLocaleString('en-IN')}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider font-semibold text-[#8B7C73]">Total EMI (excl. Guarantor/Not Paying)</p>
+                    <p className="text-lg font-bold text-[#382F2A]">
+                      ₹{mappedAccounts.reduce((sum: number, loan: any) => {
+                        const l = loanOverrides[loan.id] || {};
+                        if ((l.loanStatus || 'paying') !== 'paying') return sum;
+                        const emi = l.emi !== undefined ? Number(l.emi) : Number(loan.emi || 0);
+                        return sum + emi;
+                      }, 0).toLocaleString('en-IN')}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {(() => {
+                const SECURED_TYPES = ['Car Loan', 'Home Loan', 'LAP', 'Gold Loan', 'KCC'];
+                const sumFor = (filterFn: (loan: any) => boolean) => mappedAccounts.reduce((acc: { outstanding: number; emi: number }, loan: any) => {
+                  const l = loanOverrides[loan.id] || {};
+                  if ((l.loanStatus || 'paying') !== 'paying' || !filterFn(loan)) return acc;
+                  const outstanding = l.currentOutstanding !== undefined ? Number(l.currentOutstanding) : Number(loan.currentOutstanding || 0);
+                  const emi = l.emi !== undefined ? Number(l.emi) : Number(loan.emi || 0);
+                  return { outstanding: acc.outstanding + outstanding, emi: acc.emi + emi };
+                }, { outstanding: 0, emi: 0 });
+
+                const plOdTotals = sumFor((loan: any) => loan.type === 'Personal Loan' || loan.type === 'Overdraft');
+                const ccTotals = sumFor((loan: any) => loan.type === 'Credit Card');
+                const securedTotals = sumFor((loan: any) => SECURED_TYPES.includes(loan.type));
+
+                const pauseRow = (key: 'plOdPause' | 'ccPause' | 'securedPause', label: string, totals: { outstanding: number; emi: number }) => (
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 last:border-0 py-2">
+                    <label className="text-xs font-semibold flex items-center gap-1.5 cursor-pointer text-brand-black/80">
+                      <input
+                        type="checkbox"
+                        checked={!!userOverrides[key]}
+                        onChange={e => setUserOverrides({ ...userOverrides, [key]: e.target.checked })}
+                        className="w-4 h-4 text-blue-energy accent-blue-energy rounded border-slate-300"
+                      />
+                      {label}
+                    </label>
+                    <div className="flex gap-4 text-xs font-semibold text-[#382F2A]">
+                      <span>Outstanding: ₹{totals.outstanding.toLocaleString('en-IN')}</span>
+                      <span>EMI: ₹{totals.emi.toLocaleString('en-IN')}</span>
+                    </div>
+                  </div>
+                );
+
+                return (
+                  <div className="bg-white border border-[#EBE6DD] rounded-2xl p-4 mt-4">
+                    {pauseRow('plOdPause', 'PL/OD Pause', plOdTotals)}
+                    {pauseRow('ccPause', 'CC Pause', ccTotals)}
+                    {pauseRow('securedPause', 'Secured Loans Pause', securedTotals)}
+                  </div>
+                );
+              })()}
+
+              {(() => {
+                const SECURED_TYPES = ['Car Loan', 'Home Loan', 'LAP', 'Gold Loan', 'KCC'];
+                const payingLoans = mappedAccounts.filter((loan: any) => ((loanOverrides[loan.id] || {}).loanStatus || 'paying') === 'paying');
+                const ccLoans = payingLoans.filter((loan: any) => loan.type === 'Credit Card');
+                const plOdLoans = payingLoans.filter((loan: any) => loan.type === 'Personal Loan' || loan.type === 'Overdraft');
+                const otherLoans = payingLoans.filter((loan: any) => loan.type !== 'Credit Card' && loan.type !== 'Personal Loan' && loan.type !== 'Overdraft');
+                const allLoans = [...ccLoans, ...plOdLoans, ...otherLoans];
+
+                return (
+                  <div className="bg-white border border-[#EBE6DD] rounded-2xl p-4 mt-4">
+                    <h4 className="text-sm font-extrabold text-[#382F2A] mb-3">Download Note Images</h4>
+                    <div className="flex flex-wrap gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadNoteGroup('cc')}
+                        disabled={!!isDownloadingNote}
+                        className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-energy text-white text-xs font-bold disabled:opacity-60"
+                      >
+                        {isDownloadingNote === 'cc' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                        Download Credit Cards
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadNoteGroup('plod')}
+                        disabled={!!isDownloadingNote}
+                        className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-energy text-white text-xs font-bold disabled:opacity-60"
+                      >
+                        {isDownloadingNote === 'plod' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                        Download PL/OD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadNoteGroup('other')}
+                        disabled={!!isDownloadingNote}
+                        className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-energy text-white text-xs font-bold disabled:opacity-60"
+                      >
+                        {isDownloadingNote === 'other' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                        Download Secured &amp; Others
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadNoteGroup('all')}
+                        disabled={!!isDownloadingNote}
+                        className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#382F2A] text-white text-xs font-bold disabled:opacity-60"
+                      >
+                        {isDownloadingNote === 'all' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                        Download All Loans
+                      </button>
+                    </div>
+
+                    {/* Off-screen capture templates for the download images */}
+                    <div className="fixed -left-[9999px] top-0 pointer-events-none" aria-hidden="true">
+                      <div ref={ccNoteRef}>{renderNoteGroupTable('Credit Cards', ccLoans)}</div>
+                      <div ref={plOdNoteRef}>{renderNoteGroupTable('PL / OD', plOdLoans)}</div>
+                      <div ref={otherNoteRef}>{renderNoteGroupTable('Secured & Other Loans', otherLoans)}</div>
+                      <div ref={allNoteRef}>{renderNoteGroupTable('All Loans', allLoans, true)}</div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </motion.div>
+          )}
+
           {(!isPreparingDownload ? dashboardTab === 'eligibility' : (isDownloadingSection === 'eligibility' || isDownloadingSection === 'loans')) && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
               {/* Equifax Personal Info (Fallback) */}
@@ -944,126 +1447,7 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
                         />
                       </div>
 
-                      <div ref={employerDropdownRef} className="relative z-10">
-                        <label className="text-xs font-semibold text-brand-black/80 mb-1 flex flex-wrap justify-between items-center gap-1">
-                          <span>Employer</span>
-                          {userOverrides.companyCategory && userOverrides.companyCategory !== 'Unknown' && (
-                            <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                              Tier: {userOverrides.companyCategory}
-                            </span>
-                          )}
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="text"
-                            value={employerSearch || userOverrides.employer || formData.employer || ""}
-                            onChange={e => {
-                              setEmployerSearch(e.target.value);
-                              setShowEmployerDropdown(true);
-                              setUserOverrides({ ...userOverrides, employer: e.target.value, employerBankCategories: [] });
-                            }}
-                            onFocus={() => setShowEmployerDropdown(true)}
-                            className="w-full bg-white border border-icy-blue rounded-xl px-3 py-2 text-sm focus:border-blue-energy outline-none"
-                            placeholder="Search your company..."
-                            autoComplete="off"
-                          />
-                          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                        </div>
-
-                        <AnimatePresence>
-                          {showEmployerDropdown && (
-                            <motion.div
-                              initial={{ opacity: 0, y: 5 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, y: 5 }}
-                              transition={{ duration: 0.1 }}
-                              className="absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-white border border-icy-blue rounded-xl shadow-lg z-50 py-1"
-                            >
-                              {isSearchingEmployer ? (
-                                <div className="px-4 py-3 text-sm text-brand-black/70">Searching database...</div>
-                              ) : asyncEmployers.length > 0 ? (
-                                <>
-                                  {asyncEmployers.map(e => (
-                                    <div
-                                      key={e.name}
-                                      onClick={() => {
-                                        setEmployerSearch(e.name);
-                                        setUserOverrides({
-                                          ...userOverrides,
-                                          employer: e.name,
-                                          companyCategory: e.tier,
-                                          employerBankCategories: e.bankCategories || []
-                                        });
-                                        setShowEmployerDropdown(false);
-                                      }}
-                                      className="px-4 py-2 text-sm text-brand-black/90 cursor-pointer hover:bg-slate-50 border-b border-slate-50 last:border-0 flex justify-between items-center gap-2"
-                                    >
-                                      <span className="break-words">{e.name}</span>
-                                      {e.tier !== 'Unknown' && (
-                                        <span className="shrink-0 text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                                          Tier: {e.tier}
-                                        </span>
-                                      )}
-                                    </div>
-                                  ))}
-                                  <div
-                                    onClick={() => {
-                                      setEmployerSearch(debouncedEmployerSearch || "Unlisted Company");
-                                      setUserOverrides({
-                                        ...userOverrides,
-                                        employer: debouncedEmployerSearch || "Unlisted Company",
-                                        companyCategory: "Unknown",
-                                        employerBankCategories: []
-                                      });
-                                      setShowEmployerDropdown(false);
-                                    }}
-                                    className="px-4 py-2 text-sm font-semibold text-brand-700 cursor-pointer hover:bg-brand-50 border-t border-slate-100 flex justify-between items-center"
-                                  >
-                                    <span>Unlisted Company (Other)</span>
-                                  </div>
-                                </>
-                              ) : (
-                                <div className="px-4 py-3 text-sm text-brand-black/70 flex flex-col gap-2">
-                                  {debouncedEmployerSearch.length >= 2 ? "No exact matches found." : "Type to specify company"}
-                                  {debouncedEmployerSearch.length >= 2 && (
-                                    <button
-                                      onClick={() => {
-                                        setEmployerSearch(debouncedEmployerSearch);
-                                        setUserOverrides({
-                                          ...userOverrides,
-                                          employer: debouncedEmployerSearch,
-                                          companyCategory: "Unknown",
-                                          employerBankCategories: []
-                                        });
-                                        setShowEmployerDropdown(false);
-                                      }}
-                                      className="mt-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-left text-xs font-semibold transition-colors"
-                                    >
-                                      Use "{debouncedEmployerSearch}" as Unlisted
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-
-                        {(userOverrides.employerBankCategories || []).length > 0 && (
-                          <div className="mt-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
-                            <p className="text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-2">
-                              Company Category by Bank / NBFC
-                            </p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-                              {userOverrides.employerBankCategories.map((b: { key: string; label: string; category: string }) => (
-                                <div key={b.key} className="flex justify-between items-center gap-2 text-xs border-b border-slate-100 last:border-0 py-1">
-                                  <span className="text-slate-600 truncate">{b.label}</span>
-                                  <span className="font-bold text-slate-900 text-right shrink-0">{b.category}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                      {renderEmployerPicker()}
                       <div>
                         <label className="text-xs font-semibold text-brand-black/80 mb-1 block">Any EMI Bounce (6M)?</label>
                         <select
