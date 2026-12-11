@@ -64,6 +64,14 @@ const fmtDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const rupees = (n: number | null) => (n == null ? "—" : `₹${n.toLocaleString("en-IN")}`);
 
+function fmtDuration(ms: number) {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return sec ? `${min}m ${sec}s` : `${min}m`;
+}
+
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   return ((parts[0]?.[0] || "") + (parts[1]?.[0] || "")).toUpperCase() || "?";
@@ -614,6 +622,40 @@ export function LeadDetailModal({
                     </button>
                   ))}
                   {lead.reports.length > 3 && <span className="text-[11px] text-slate-500">+{lead.reports.length - 3} more</span>}
+                </div>
+              )}
+
+              {lead.sessionActivity && (lead.sessionActivity.pages?.length > 0 || lead.sessionActivity.clicks?.length > 0) && (
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-3">
+                  <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                    <Clock className="w-3.5 h-3.5" /> Browsing session
+                  </h3>
+                  {lead.sessionActivity.referrer && (
+                    <p className="text-xs text-slate-600">
+                      Arrived via <span className="font-semibold text-[#2E2E2E] break-all">{lead.sessionActivity.referrer}</span>
+                    </p>
+                  )}
+                  <ul className="space-y-1.5">
+                    {lead.sessionActivity.pages.slice(-8).map((p, i) => (
+                      <li key={i} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-700 truncate max-w-[55%]" title={p.path}>
+                          {p.path}
+                        </span>
+                        <span className="text-slate-500 shrink-0">
+                          {fmtDuration(p.leftAt - p.enteredAt)} · {p.maxScrollPct}% scrolled
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {lead.sessionActivity.pages.length > 8 && (
+                    <p className="text-[11px] text-slate-500">+{lead.sessionActivity.pages.length - 8} more pages</p>
+                  )}
+                  {lead.sessionActivity.clicks.length > 0 && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Clicked</p>
+                      <p className="text-xs text-slate-700 break-words">{lead.sessionActivity.clicks.slice(-10).map((c) => c.label).join(" · ")}</p>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

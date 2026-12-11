@@ -45,6 +45,28 @@ export interface LeadActivity {
   at: string; // ISO
 }
 
+export interface SessionActivityPage {
+  path: string;
+  enteredAt: number; // epoch ms
+  leftAt: number; // epoch ms
+  maxScrollPct: number;
+}
+
+export interface SessionActivityClick {
+  path: string;
+  label: string;
+  at: number; // epoch ms
+}
+
+// What the customer did on the website before submitting this enquiry: every page they visited
+// (with dwell time and max scroll depth) and clicks, for the whole browser-tab session.
+export interface SessionActivity {
+  entryPath?: string;
+  referrer?: string;
+  pages: SessionActivityPage[];
+  clicks: SessionActivityClick[];
+}
+
 // One entry is one CUSTOMER: every enquiry (contact form, calculators, eligibility check) and
 // every credit report that shares a phone number. `id` is the customer key (last 10 digits).
 export interface Lead {
@@ -57,6 +79,7 @@ export interface Lead {
   ongoingEmi: number | null;
   loanAmount: number | null; // what the customer picked on the loan-amount slider, personal-loan/debt-consolidation forms only
   pagePath: string | null; // the website page the customer was on when they submitted this enquiry
+  sessionActivity: SessionActivity | null; // their browsing session leading up to it
   city: string | null;
   source: string;
   status: LeadStatus;
@@ -122,6 +145,7 @@ function normalizeLead(l: Lead): Lead {
     employeeNetSalary: l.employeeNetSalary ?? null,
     loanAmount: l.loanAmount ?? null,
     pagePath: l.pagePath ?? null,
+    sessionActivity: l.sessionActivity ?? null,
     followUpAt: l.followUpAt ?? null,
     updateLog: Array.isArray(l.updateLog) ? l.updateLog : [],
     bureau: l.bureau ?? null,
