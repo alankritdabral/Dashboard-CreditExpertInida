@@ -52,10 +52,11 @@ export async function GET(req: NextRequest) {
 
     reportsListCache.set(cacheKey, payload);
     return NextResponse.json({ success: true, ...payload });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("GET /api/reports error:", err);
     const status = backendErrorStatus(err);
-    return NextResponse.json({ success: false, error: err.message || "Failed to load reports" }, { status });
+    const message = err instanceof Error ? err.message : "Failed to load reports";
+    return NextResponse.json({ success: false, error: message }, { status });
   }
 }
 
@@ -81,12 +82,13 @@ export async function POST(req: NextRequest) {
       fetchedByOverride,
     } = body;
 
-    if (!mobile || !pan) {
+    const usedBureau = bureau || "v1";
+    // CRIF only needs name + mobile; every other bureau needs the PAN to run the pull at all.
+    if (!mobile || (!pan && usedBureau !== "crif")) {
       return NextResponse.json({ success: false, error: "Mobile and PAN are required." }, { status: 400 });
     }
 
-    const safePan = pan.toUpperCase().trim();
-    const usedBureau = bureau || "v1";
+    const safePan = pan ? pan.toUpperCase().trim() : "";
 
     let score = credit_score;
     let extractedEmail = email || null;
@@ -96,7 +98,9 @@ export async function POST(req: NextRequest) {
         const parsed = parseBureauData(usedBureau, raw_api_data);
         if (parsed?.personalInfo?.score) score = parsed.personalInfo.score;
         if (!extractedEmail && parsed?.personalInfo?.email) extractedEmail = parsed.personalInfo.email;
-      } catch (e) {}
+      } catch {
+        // raw_api_data didn't parse; score/email simply stay unset.
+      }
     }
 
     // Determine attribution
@@ -139,7 +143,7 @@ export async function POST(req: NextRequest) {
       email: userEmail,
       branch: branchName,
       role: session?.role || fetchedByType,
-      employee_id: (session as any)?.employeeId || "N/A",
+      employee_id: session?.employeeId || "N/A",
       source: source,
       timestamp: new Date().toISOString(),
     };
@@ -175,9 +179,10 @@ export async function POST(req: NextRequest) {
       message: "Report saved with full attribution",
       attribution,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("POST /api/reports error:", err);
     const status = backendErrorStatus(err);
-    return NextResponse.json({ success: false, error: err.message }, { status });
+    const message = err instanceof Error ? err.message : "Failed to save report";
+    return NextResponse.json({ success: false, error: message }, { status });
   }
 }

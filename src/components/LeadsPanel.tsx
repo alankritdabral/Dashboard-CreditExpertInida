@@ -77,10 +77,11 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [range, setRange] = useState<"all" | "today" | "yesterday" | "7d" | "30d" | "date" | "range">("all");
+  const [range, setRange] = useState<"all" | "today" | "yesterday" | "7d" | "30d" | "custom" | "date" | "range">("all");
   const [rangeDate, setRangeDate] = useState(""); // for range === "date"
   const [rangeFrom, setRangeFrom] = useState(""); // for range === "range"
   const [rangeTo, setRangeTo] = useState("");
+  const [customDays, setCustomDays] = useState(14); // for range === "custom": "last N days"
   const [now, setNow] = useState(() => Date.now());
   const [viewingReport, setViewingReport] = useState<any | null>(null);
   const [openingReport, setOpeningReport] = useState<string | null>(null);
@@ -401,8 +402,9 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
   // full list to show the leads that got routed there.
   const filterBase = useMemo(() => (statusF === "JUNK" ? junkLeads : nonJunkLeads), [junkLeads, nonJunkLeads, statusF]);
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
+  // The date window the range controls describe, shared by the visible list, the stats, and the
+  // by-page breakdown so "set a duration" means the same thing everywhere on the panel.
+  const rangeWindow = useMemo(() => {
     const startOfToday = new Date(now).setHours(0, 0, 0, 0);
     let since = 0;
     let until = Infinity;
@@ -415,6 +417,8 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       since = now - 7 * 86400000;
     } else if (range === "30d") {
       since = now - 30 * 86400000;
+    } else if (range === "custom") {
+      since = now - Math.max(1, customDays || 1) * 86400000;
     } else if (range === "date" && rangeDate) {
       since = new Date(rangeDate).setHours(0, 0, 0, 0);
       until = since + 86400000;
@@ -422,6 +426,12 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       since = rangeFrom ? new Date(rangeFrom).setHours(0, 0, 0, 0) : 0;
       until = rangeTo ? new Date(rangeTo).setHours(0, 0, 0, 0) + 86400000 : Infinity;
     }
+    return { since, until };
+  }, [range, rangeDate, rangeFrom, rangeTo, customDays, now]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const { since, until } = rangeWindow;
     const list = filterBase.filter((l) => {
       if (filter === "unassigned" && l.assignedToEmail) return false;
       if (filter !== "all" && filter !== "unassigned" && l.assignedToEmail !== filter) return false;
@@ -452,7 +462,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       if (sort === "noRemarks") return Number(!!a.remarks?.trim()) - Number(!!b.remarks?.trim()) || t(b) - t(a);
       return t(b) - t(a);
     });
-  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, range, rangeDate, rangeFrom, rangeTo, scored, now, kindTab, reportOnly, loginSheetOnly, loginSheet, kinds]);
+  }, [filterBase, filter, query, sort, statusF, selectedReasons, reasonInvert, minScoreOn, minScore, tierF, rangeWindow, scored, now, kindTab, reportOnly, loginSheetOnly, loginSheet, kinds]);
 
   const stats = useMemo(() => {
     const today = new Date(now).setHours(0, 0, 0, 0);
@@ -464,6 +474,25 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
       stale: nonJunkLeads.filter((l) => isStale(l, now)).length,
     };
   }, [nonJunkLeads, scored, now]);
+
+  // Which website page each lead's enquiry came from, counted over the same date window the
+  // range controls describe above — so "set a duration" also drives this breakdown.
+  const [showPageBreakdown, setShowPageBreakdown] = useState(false);
+  const pageBreakdown = useMemo(() => {
+    const { since, until } = rangeWindow;
+    const counts = new Map<string, number>();
+    for (const l of nonJunkLeads) {
+      if (since || until < Infinity) {
+        const t = l.createdAt ? new Date(l.createdAt).getTime() : NaN;
+        if (!Number.isFinite(t) || t < since || t >= until) continue;
+      }
+      const key = l.pagePath || "Unknown page";
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const rows = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    const total = rows.reduce((sum, [, n]) => sum + n, 0);
+    return { rows, total };
+  }, [nonJunkLeads, rangeWindow]);
 
   const unassigned = nonJunkLeads.filter((l) => !l.assignedToEmail).length;
   const perEmployee = pickedEmps.size ? Math.ceil(selected.size / pickedEmps.size) : 0;
@@ -481,6 +510,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
           { label: "Hot", value: stats.hot, hot: true, onClick: () => { setTierF("hot"); setSort("hot"); } },
           { label: "Untouched 24h+", value: stats.stale, onClick: () => { setStatusF("NEW"); setSort("oldest"); setRange("all"); } },
           { label: "Junk", value: junkCount, onClick: () => setStatusF("JUNK") },
+          ...(isAdmin ? [{ label: "By page", value: pageBreakdown.rows.length, onClick: () => setShowPageBreakdown((v) => !v) }] : []),
         ].map((c: { label: string; value: number; hot?: boolean; warn?: boolean; onClick: () => void }) => (
           <button
             key={c.label}
@@ -492,6 +522,39 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
           </button>
         ))}
       </div>
+
+      {isAdmin && showPageBreakdown && (
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+              Leads by page {pageBreakdown.total ? `(${pageBreakdown.total} in this range)` : ""}
+            </h3>
+            <button onClick={() => setShowPageBreakdown(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {pageBreakdown.rows.length === 0 ? (
+            <p className="text-xs text-slate-500">No leads in the selected date range.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {pageBreakdown.rows.map(([page, count]) => (
+                <div key={page} className="flex items-center gap-3">
+                  <span className="text-xs font-medium text-slate-700 w-48 sm:w-64 shrink-0 truncate" title={page}>
+                    {page}
+                  </span>
+                  <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className="h-full bg-[#FF5A00] rounded-full"
+                      style={{ width: `${pageBreakdown.total ? (count / pageBreakdown.rows[0][1]) * 100 : 0}%` }}
+                    />
+                  </div>
+                  <span className="text-xs font-bold text-slate-900 w-10 text-right shrink-0">{count}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div role="tablist" aria-label="Lead type" className="flex gap-2 overflow-x-auto -mx-1 px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {(
@@ -573,9 +636,21 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
           <option value="yesterday">Yesterday</option>
           <option value="7d">Last 7 days</option>
           <option value="30d">Last 30 days</option>
+          <option value="custom">Last N days…</option>
           <option value="date">Specific date…</option>
           <option value="range">Date range…</option>
         </select>
+        {range === "custom" && (
+          <input
+            type="number"
+            min={1}
+            max={365}
+            value={customDays}
+            onChange={(e) => setCustomDays(Math.max(1, Math.min(365, Number(e.target.value) || 1)))}
+            className={`${field} w-24 flex-none`}
+            aria-label="Number of days"
+          />
+        )}
         {range === "date" && (
           <input
             type="date"

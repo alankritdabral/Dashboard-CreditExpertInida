@@ -61,9 +61,9 @@ export default function BranchPortalPage() {
         pageSize: String(pageSize),
         _t: String(Date.now()),
       });
-      // Branch history only covers the last 24 hours (rounded to the minute for caching)
+      // Branch history only covers the last 48 hours (rounded to the minute for caching)
       const minute = Math.floor(Date.now() / 60000) * 60000;
-      params.set("startDate", new Date(minute - 24 * 60 * 60 * 1000).toISOString());
+      params.set("startDate", new Date(minute - 48 * 60 * 60 * 1000).toISOString());
       params.set("endDate", new Date(minute + 60000).toISOString());
       if (cursor) params.set("cursor", cursor);
       if (debouncedSearch) params.set("q", debouncedSearch);
@@ -114,7 +114,7 @@ export default function BranchPortalPage() {
   const tabs: NavTabItem[] = [
     { id: "leads", label: "My Leads", icon: Inbox, count: newLeadsCount || undefined },
     { id: "fetch", label: "Fetch CIBIL", icon: FileText },
-    { id: "history", label: "Last 24h History", icon: History },
+    { id: "history", label: "Last 48h History", icon: History },
     { id: "emi", label: "EMI Calculator", icon: Calculator },
   ];
 
@@ -251,7 +251,7 @@ export default function BranchPortalPage() {
                               Loading branch reports...
                             </div>
                           ) : (
-                            "You have not pulled any CIBILs in the last 24 hours."
+                            "You have not pulled any CIBILs in the last 48 hours."
                           )}
                         </td>
                       </tr>

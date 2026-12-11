@@ -16,6 +16,48 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { CreditReportDashboard } from "./CreditReportDashboard";
+import { parseBureauData } from "@/lib/bureauParsers";
+
+// Loosely-shaped bureau response: IDSPay's payload differs per bureau, and CreditReportDashboard
+// (which ultimately renders it) takes it untyped, so there is no real shape to type this against.
+interface BureauPayload {
+  credit_score?: number | string | null;
+  personalInfo?: { score?: number | string | null; [key: string]: unknown };
+  [key: string]: unknown;
+}
+
+interface BureauFormData {
+  firstName: string;
+  lastName: string;
+  mobile: string;
+  pan: string;
+  gender: "Male" | "Female";
+  bureau: string;
+}
+
+interface SavedReportSummary {
+  id: string;
+  mobile: string;
+  pan: string;
+  created_at?: { seconds?: number } | null;
+}
+
+interface SavedReportDetail {
+  bureau: string;
+  raw_api_data: BureauPayload | null;
+}
+
+// Same rule CreditReportDashboard uses to decide whether to show a real score or "N/A":
+// a saved record with neither is not worth reusing — a fresh bureau pull might actually have one.
+function hasUsableScore(bureau: string, raw: BureauPayload | null | undefined): boolean {
+  if (!raw) return false;
+  if (raw.credit_score) return true;
+  try {
+    return !!parseBureauData(bureau, raw)?.personalInfo?.score;
+  } catch {
+    return false;
+  }
+}
 
 interface CibilFetchFormProps {
   onSuccess?: () => void;
@@ -31,17 +73,20 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
   const [pan, setPan] = useState("");
   const [dob, setDob] = useState("");
   const [gender, setGender] = useState<"Male" | "Female">("Male");
+  const [bureauChoice, setBureauChoice] = useState<"auto" | "experian" | "crif">("auto");
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveWarning, setSaveWarning] = useState<string | null>(null);
   const [reportResult, setReportResult] = useState<{
     bureau: string;
-    raw_api_data: any;
-    formData: any;
+    raw_api_data: BureauPayload;
+    formData: BureauFormData;
+    fromExisting?: boolean;
   } | null>(null);
 
   const effectiveBranch = defaultBranch || user?.branch || "Online";
+  const isAdmin = user?.role === "admin";
 
   const handleFetch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,9 +105,12 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
       return;
     }
 
+    // CRIF only needs name + mobile, so admins picking it don't need to supply a PAN.
+    const crifOnly = isAdmin && bureauChoice === "crif";
+
     const cleanPan = pan.trim().toUpperCase();
     const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    if (!panRegex.test(cleanPan)) {
+    if (!crifOnly && !panRegex.test(cleanPan)) {
       setError("Please enter a valid 10-character PAN number (e.g., ABCDE1234F).");
       return;
     }
@@ -70,7 +118,49 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
     setLoading(true);
 
     try {
-      // 1. Prepare bureau payload
+      // 1. DB-first: if this mobile already has a saved report, use it instead of burning a bureau hit.
+      try {
+        const existingRes = await fetch(`/api/reports?q=${encodeURIComponent(cleanMobile)}&pageSize=10`);
+        const existingData = (await existingRes.json().catch(() => ({}))) as { reports?: SavedReportSummary[] };
+        const matches = (existingData.reports || []).filter((r) => r.mobile === cleanMobile);
+        if (matches.length > 0) {
+          // Prefer a record for this exact PAN; otherwise the most recent one for the mobile.
+          const best =
+            matches.find((r) => String(r.pan || "").toUpperCase() === cleanPan) ||
+            matches.sort((a, b) => (b.created_at?.seconds || 0) - (a.created_at?.seconds || 0))[0];
+
+          const detailRes = await fetch(`/api/reports/${encodeURIComponent(best.id)}`);
+          const detailData = (await detailRes.json().catch(() => ({}))) as { success?: boolean; report?: SavedReportDetail };
+          if (
+            detailRes.ok &&
+            detailData.success &&
+            detailData.report?.raw_api_data &&
+            hasUsableScore(detailData.report.bureau, detailData.report.raw_api_data)
+          ) {
+            setReportResult({
+              bureau: detailData.report.bureau,
+              raw_api_data: detailData.report.raw_api_data,
+              fromExisting: true,
+              formData: {
+                firstName,
+                lastName,
+                mobile: cleanMobile,
+                pan: cleanPan,
+                gender,
+                bureau: detailData.report.bureau,
+              },
+            });
+            if (onSuccess) onSuccess();
+            setLoading(false);
+            return;
+          }
+        }
+      } catch (dbErr) {
+        // DB lookup is best-effort; fall through to a fresh bureau pull if it fails.
+        console.warn("DB-first report lookup failed:", dbErr);
+      }
+
+      // 2. Prepare bureau payload
       const bodyPayload = {
         first_name: firstName.trim(),
         last_name: lastName.trim(),
@@ -80,14 +170,15 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
         gender: gender.toLowerCase(),
       };
 
-      // 2. Call IDSPay API proxy: Experian first, CRIF as fallback
-      const pull = async (b: string) => {
+      // 3. Call IDSPay API proxy. Admins may pin a single bureau; everyone else gets
+      // Experian first with CRIF as an automatic fallback.
+      const pull = async (b: string): Promise<BureauPayload> => {
         const apiRes = await fetch("/api/idspay", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ bureau: b, bodyPayload }),
         });
-        const resData = await apiRes.json().catch(() => ({}));
+        const resData = (await apiRes.json().catch(() => ({}))) as { data?: BureauPayload; raw_api_data?: BureauPayload } & BureauPayload;
         if (!apiRes.ok && !resData.data && !resData.raw_api_data) {
           throw new Error("Bureau request failed");
         }
@@ -95,15 +186,26 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
       };
 
       let bureau = "experian";
-      let bureauPayload: any;
-      try {
-        bureauPayload = await pull("experian");
-      } catch {
-        bureau = "crif";
+      let bureauPayload: BureauPayload | undefined;
+      if (isAdmin && bureauChoice !== "auto") {
+        bureau = bureauChoice;
         try {
-          bureauPayload = await pull("crif");
+          bureauPayload = await pull(bureauChoice);
         } catch {
-          throw new Error("CIBIL not found. Please verify the details or talk to the tech team.");
+          throw new Error(
+            `${bureauChoice === "experian" ? "Experian" : "CRIF"} report not found. Please verify the details or try the other bureau.`
+          );
+        }
+      } else {
+        try {
+          bureauPayload = await pull("experian");
+        } catch {
+          bureau = "crif";
+          try {
+            bureauPayload = await pull("crif");
+          } catch {
+            throw new Error("CIBIL not found. Please verify the details or talk to the tech team.");
+          }
         }
       }
 
@@ -140,10 +242,11 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
         setSaveWarning("This report could not be saved, so it will not appear in report history. Please tell the tech team.");
       }
 
-      // 4. Set state to display CreditReportDashboard
+      // 4. Set state to display CreditReportDashboard. bureauPayload is always set by now: every
+      // path above either assigned it or threw first.
       setReportResult({
         bureau,
-        raw_api_data: bureauPayload,
+        raw_api_data: bureauPayload!,
         formData: {
           firstName,
           lastName,
@@ -155,9 +258,10 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
       });
 
       if (onSuccess) onSuccess();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Fetch report error:", err);
-      setError(err.message || "CIBIL not found. Please verify the details or talk to the tech team.");
+      const message = err instanceof Error ? err.message : "CIBIL not found. Please verify the details or talk to the tech team.";
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -171,6 +275,7 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
     setMobile("");
     setPan("");
     setDob("");
+    setBureauChoice("auto");
     setError(null);
   };
 
@@ -187,9 +292,15 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
                 Report Generated: {firstName} {lastName}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                PAN: <span className="font-mono font-bold text-slate-800">{pan.toUpperCase()}</span> · Branch:{" "}
+                PAN: <span className="font-mono font-bold text-slate-800">{pan.trim() ? pan.toUpperCase() : "N/A"}</span> · Branch:{" "}
                 <span className="text-[#FF5A00] font-bold">{effectiveBranch}</span> · Bureau:{" "}
                 <span className="uppercase text-brand-600 font-bold">{reportResult.bureau}</span>
+                {reportResult.fromExisting && (
+                  <>
+                    {" "}
+                    · <span className="text-emerald-600 font-bold">Loaded from existing record (no new bureau pull)</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -311,12 +422,14 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">PAN Number *</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                PAN Number {isAdmin && bureauChoice === "crif" ? "(not needed for CRIF)" : "*"}
+              </label>
               <div className="relative">
                 <CreditCard className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  required
+                  required={!(isAdmin && bureauChoice === "crif")}
                   maxLength={10}
                   value={pan}
                   onChange={(e) => setPan(e.target.value.toUpperCase())}
@@ -367,6 +480,35 @@ export function CibilFetchForm({ onSuccess, defaultBranch }: CibilFetchFormProps
               </div>
             </div>
           </div>
+
+          {isAdmin && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Bureau</label>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { key: "auto", label: "Auto (Experian → CRIF)" },
+                  { key: "experian", label: "Experian only" },
+                  { key: "crif", label: "CRIF only" },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setBureauChoice(opt.key)}
+                    className={`py-3 min-h-[44px] px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      bureauChoice === opt.key
+                        ? "bg-[#FF5A00] text-white border-[#FF5A00] shadow-sm"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Admin-only: pin a single bureau instead of the default Experian-first fallback.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Action Button matching website */}
