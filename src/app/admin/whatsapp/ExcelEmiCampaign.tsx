@@ -200,6 +200,9 @@ export default function ExcelEmiCampaign({
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("72");
   const [multiTemplateMode, setMultiTemplateMode] = useState<boolean>(false);
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
+  const [templateDistributionMode, setTemplateDistributionMode] = useState<
+    "roundRobin" | "random" | "chunks"
+  >("roundRobin");
   const [campaignName, setCampaignName] = useState<string>("");
   const [headerFile, setHeaderFile] = useState<File | null>(null);
   const [headerFilePreview, setHeaderFilePreview] = useState<string | null>(null);
@@ -304,11 +307,52 @@ export default function ExcelEmiCampaign({
     );
   };
 
-  // Templates actually used for this dispatch: round-robin list when multi-template mode is on
+  // Moves a template id earlier/later in the selected order (round-robin cycle order / chunk position order)
+  const moveSelectedTemplateId = (index: number, direction: -1 | 1) => {
+    setSelectedTemplateIds((prev) => {
+      const next = [...prev];
+      const target = index + direction;
+      if (target < 0 || target >= next.length) return prev;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  // Templates actually used for this dispatch: ordered list when multi-template mode is on
   const activeDispatchTemplateIds = useMemo(() => {
     if (multiTemplateMode && selectedTemplateIds.length > 0) return selectedTemplateIds;
     return [selectedTemplateId];
   }, [multiTemplateMode, selectedTemplateIds, selectedTemplateId]);
+
+  // Builds a per-row template-id assignment for a dispatch, per the chosen distribution mode:
+  // - roundRobin: cycles through templateIds in order
+  // - random: picks a random templateId per row
+  // - chunks: splits rows into contiguous, equally-sized blocks, one block per templateId, in order
+  const buildTemplateAssignment = (
+    rowCount: number,
+    templateIds: string[],
+    mode: "roundRobin" | "random" | "chunks"
+  ): string[] => {
+    if (templateIds.length === 0) return [];
+    if (mode === "random") {
+      return Array.from(
+        { length: rowCount },
+        () => templateIds[Math.floor(Math.random() * templateIds.length)]
+      );
+    }
+    if (mode === "chunks") {
+      const n = templateIds.length;
+      const base = Math.floor(rowCount / n);
+      const remainder = rowCount % n;
+      const assignment: string[] = [];
+      templateIds.forEach((id, t) => {
+        const size = base + (t < remainder ? 1 : 0);
+        for (let k = 0; k < size; k++) assignment.push(id);
+      });
+      return assignment;
+    }
+    return Array.from({ length: rowCount }, (_, i) => templateIds[i % templateIds.length]);
+  };
 
   // Set default campaign name based on file. Reads the current name through the updater function
   // (rather than in a `campaignName` dependency) so typing in that field doesn't re-trigger this.
@@ -1357,9 +1401,15 @@ export default function ExcelEmiCampaign({
       ? `Retry dispatching to ${itemsToProcess.length} previously failed recipients?`
       : `Are you sure you want to launch this campaign to ${itemsToProcess.length} recipients?${filterNotice}`;
 
+    const distributionLabel =
+      templateDistributionMode === "random"
+        ? "random"
+        : templateDistributionMode === "chunks"
+          ? "equal chunks"
+          : "round-robin";
     const templateSummary =
       dispatchTemplateIds.length > 1
-        ? `${dispatchTemplateIds.length} templates, round-robin (#${dispatchTemplateIds.join(", #")})`
+        ? `${dispatchTemplateIds.length} templates, ${distributionLabel} (#${dispatchTemplateIds.join(", #")})`
         : `#${selectedTemplateId} (${currentTemplate?.TemplateName || "Selected"})`;
 
     const confirmMsg = `${confirmPrefix}\n\n• Template: ${templateSummary}\n• Throttle: ${throttleDelayMs}ms delay between requests\n• Target ROI: ${targetRoi}%\n• Sample: "${itemsToProcess[0]?.sampleString || ""}"`;
@@ -1387,13 +1437,19 @@ export default function ExcelEmiCampaign({
       setFailedRowsList([]);
     }
 
-    // Per-template assigned/success/failed/skipped counters (round-robin breakdown)
+    // Per-row template assignment, computed once up front per the chosen distribution mode
+    const rowTemplateAssignment = buildTemplateAssignment(
+      itemsToProcess.length,
+      dispatchTemplateIds,
+      templateDistributionMode
+    );
+
+    // Per-template assigned/success/failed/skipped counters
     const assignedCounts: Record<string, number> = {};
     dispatchTemplateIds.forEach((id) => (assignedCounts[id] = 0));
-    for (let i = 0; i < itemsToProcess.length; i++) {
-      const id = dispatchTemplateIds[i % dispatchTemplateIds.length];
+    rowTemplateAssignment.forEach((id) => {
       assignedCounts[id] = (assignedCounts[id] || 0) + 1;
-    }
+    });
 
     const templateCounters: Record<
       string,
@@ -1413,7 +1469,7 @@ export default function ExcelEmiCampaign({
 
     // Process a single row: validates, sends via its assigned template, and records results
     const processOne = async (item: RowProcessingResult, i: number) => {
-      const rowTemplateId = dispatchTemplateIds[i % dispatchTemplateIds.length];
+      const rowTemplateId = rowTemplateAssignment[i] || dispatchTemplateIds[0];
 
       if (!item.phoneInfo.isValid) {
         currentSkipped++;
@@ -2579,8 +2635,33 @@ export default function ExcelEmiCampaign({
                       }}
                       className="w-4 h-4 accent-[#FF5A00]"
                     />
-                    Distribute across multiple templates (round-robin, same row order &amp; variables for each)
+                    Distribute across multiple templates (same row order &amp; variables for each)
                   </label>
+
+                  {multiTemplateMode && (
+                    <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { key: "roundRobin", label: "Round robin" },
+                          { key: "random", label: "Random" },
+                          { key: "chunks", label: "Equal chunks" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setTemplateDistributionMode(opt.key)}
+                          className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border transition ${
+                            templateDistributionMode === opt.key
+                              ? "bg-[#FF5A00] text-white border-[#FF5A00]"
+                              : "bg-white text-[#2E2E2E] border-[#D4D4D4] hover:border-[#FF5A00]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {!multiTemplateMode ? (
                     <select
@@ -2638,10 +2719,58 @@ export default function ExcelEmiCampaign({
                           </label>
                         );
                       })}
+
+                      {selectedTemplateIds.length > 1 && (
+                        <div className="pt-2 mt-1 border-t border-[#E5E5E5]">
+                          <p className="text-[11px] font-bold text-[#2E2E2E] mb-1">
+                            {templateDistributionMode === "chunks"
+                              ? "Chunk order (arrange which template gets which block of rows):"
+                              : "Cycle order:"}
+                          </p>
+                          <div className="space-y-1">
+                            {selectedTemplateIds.map((id, idx) => (
+                              <div
+                                key={id}
+                                className="flex items-center gap-2 px-2 py-1 rounded-lg bg-white border border-[#E5E5E5] text-[11px]"
+                              >
+                                <span className="w-5 h-5 flex items-center justify-center rounded-full bg-[#F7E0D4] text-[#FF5A00] font-bold text-[10px]">
+                                  {idx + 1}
+                                </span>
+                                <span className="flex-1 font-medium text-[#2E2E2E]">
+                                  #{id}: {getTemplateObj(id)?.TemplateName || "Template"}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => moveSelectedTemplateId(idx, -1)}
+                                  className="px-1.5 py-0.5 rounded border border-[#D4D4D4] text-[#2E2E2E] disabled:opacity-30 hover:border-[#FF5A00]"
+                                  title="Move up"
+                                >
+                                  <ChevronUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === selectedTemplateIds.length - 1}
+                                  onClick={() => moveSelectedTemplateId(idx, 1)}
+                                  className="px-1.5 py-0.5 rounded border border-[#D4D4D4] text-[#2E2E2E] disabled:opacity-30 hover:border-[#FF5A00]"
+                                  title="Move down"
+                                >
+                                  <ChevronDown className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       <p className="pt-1 text-[11px] text-[#737373]">
                         {selectedTemplateIds.length === 0
                           ? "Select at least one template."
-                          : `${selectedTemplateIds.length} template${selectedTemplateIds.length > 1 ? "s" : ""} selected. Rows will cycle through them in order: #${selectedTemplateIds.join(", #")}.`}
+                          : templateDistributionMode === "random"
+                            ? `${selectedTemplateIds.length} template${selectedTemplateIds.length > 1 ? "s" : ""} selected. Each row will get a randomly chosen template from: #${selectedTemplateIds.join(", #")}.`
+                            : templateDistributionMode === "chunks"
+                              ? `${selectedTemplateIds.length} template${selectedTemplateIds.length > 1 ? "s" : ""} selected. Rows will be split into ${selectedTemplateIds.length} equal contiguous blocks, in this order: #${selectedTemplateIds.join(", #")}.`
+                              : `${selectedTemplateIds.length} template${selectedTemplateIds.length > 1 ? "s" : ""} selected. Rows will cycle through them in order: #${selectedTemplateIds.join(", #")}.`}
                       </p>
                     </div>
                   )}
