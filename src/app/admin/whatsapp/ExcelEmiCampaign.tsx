@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useRef, useEffect } from "react";
+import Image from "next/image";
 import * as XLSX from "xlsx";
 import {
   FileSpreadsheet,
@@ -17,9 +18,6 @@ import {
   Send,
   Search,
   Filter,
-  Calculator,
-  ArrowRight,
-  HelpCircle,
   Sparkles,
   Check,
   ChevronLeft,
@@ -33,7 +31,6 @@ import {
   Layers,
   Image as ImageIcon,
   X,
-  ShieldCheck,
   ExternalLink,
   GripVertical,
   ArrowUp,
@@ -45,7 +42,6 @@ import {
   RotateCcw,
   Copy,
   MinusCircle,
-  Building2,
   Percent,
   ChevronDown,
   ChevronUp,
@@ -68,10 +64,28 @@ import {
   PHONE_FORMAT_OPTIONS,
   inspectPhoneColumnFormat,
   cleanHyperlinkText,
+  VariableSourceType,
 } from "@/lib/emiCalculations";
 
+// MessageBot's template shape (fields vary slightly for the hardcoded FALLBACK_TEMPLATES entries,
+// so everything but the id/name/type is optional).
+interface MessageBotTemplate {
+  WhatsAppTemplateId: string | number;
+  TemplateName: string;
+  TemplateTypeDescription?: string;
+  TemplateType?: string | number;
+  TemplateCategory?: string;
+  TemplateStatusDescription?: string;
+}
+
+interface CustomTestResponse {
+  success: boolean;
+  campaignId?: string | number;
+  error?: string;
+}
+
 interface ExcelEmiCampaignProps {
-  templatesList: any[];
+  templatesList: MessageBotTemplate[];
   apiTokenOverride?: string;
   onTrackDlr?: (campaignId: string) => void;
   onRefreshMessages?: () => void;
@@ -81,12 +95,12 @@ interface ParsedSheetData {
   name: string;
   rowCount: number;
   columns: string[];
-  rows: Record<string, any>[];
+  rows: Record<string, unknown>[];
 }
 
 interface RowProcessingResult {
   rowIndex: number;
-  row: Record<string, any>;
+  row: Record<string, unknown>;
   name: string;
   phoneInfo: {
     raw: string;
@@ -129,6 +143,15 @@ interface CustomTestDetails {
   targetRoi: number;
   companyName: string;
 }
+
+// Fallback hardcoded templates mirrored from the dropdown's hidden fallback <option>s. Module-level
+// (not component-local) so it has a stable identity and isn't a missing dependency for the memo below.
+const FALLBACK_TEMPLATES: MessageBotTemplate[] = [
+  { WhatsAppTemplateId: "78", TemplateName: "excelv3", TemplateTypeDescription: "Image", TemplateCategory: "Utility" },
+  { WhatsAppTemplateId: "77", TemplateName: "excelv2", TemplateTypeDescription: "Image", TemplateCategory: "Marketing" },
+  { WhatsAppTemplateId: "72", TemplateName: "reduce_emi", TemplateTypeDescription: "Image", TemplateCategory: "Utility" },
+  { WhatsAppTemplateId: "71", TemplateName: "crminqueri", TemplateTypeDescription: "Image", TemplateCategory: "Marketing" },
+];
 
 const DEFAULT_TEST_DETAILS: CustomTestDetails = {
   name: "Rahul Sharma",
@@ -175,6 +198,8 @@ export default function ExcelEmiCampaign({
 
   // 3. Template & Media State
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("72");
+  const [multiTemplateMode, setMultiTemplateMode] = useState<boolean>(false);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
   const [campaignName, setCampaignName] = useState<string>("");
   const [headerFile, setHeaderFile] = useState<File | null>(null);
   const [headerFilePreview, setHeaderFilePreview] = useState<string | null>(null);
@@ -213,12 +238,17 @@ export default function ExcelEmiCampaign({
   const [customRangeStart, setCustomRangeStart] = useState<number>(1);
   const [customRangeEnd, setCustomRangeEnd] = useState<number>(50);
   const [throttleDelayMs, setThrottleDelayMs] = useState<number>(400);
+  const [parallelMode, setParallelMode] = useState<boolean>(false);
+  const [concurrency, setConcurrency] = useState<number>(5);
+  const [perTemplateStats, setPerTemplateStats] = useState<
+    Record<string, { name: string; assigned: number; success: number; failed: number; skipped: number }>
+  >({});
 
   // 7. Custom Single Test Sandbox State
   const [isTestBoxOpen, setIsTestBoxOpen] = useState<boolean>(true);
   const [testDetails, setTestDetails] = useState<CustomTestDetails>(DEFAULT_TEST_DETAILS);
   const [sendingCustomTest, setSendingCustomTest] = useState<boolean>(false);
-  const [customTestResponse, setCustomTestResponse] = useState<any>(null);
+  const [customTestResponse, setCustomTestResponse] = useState<CustomTestResponse | null>(null);
   const [testExtraFields, setTestExtraFields] = useState<TestExtraField[]>([]);
 
   const [dispatchStatus, setDispatchStatus] = useState<
@@ -246,12 +276,46 @@ export default function ExcelEmiCampaign({
     return desc === "image" || desc === "video" || desc === "document" || typeNum === 2 || typeNum === 3;
   }, [currentTemplate, selectedTemplateId]);
 
-  // Set default campaign name based on file
+  // All selectable templates: live list plus any fallback ids missing from it
+  const allTemplateOptions = useMemo(() => {
+    const combined = [...templatesList];
+    FALLBACK_TEMPLATES.forEach((fb) => {
+      if (!combined.some((t) => String(t.WhatsAppTemplateId) === fb.WhatsAppTemplateId)) {
+        combined.push(fb);
+      }
+    });
+    return combined;
+  }, [templatesList]);
+
+  const getTemplateObj = (id: string) =>
+    allTemplateOptions.find((t) => String(t.WhatsAppTemplateId) === String(id).trim());
+
+  const getIsMediaTemplate = (id: string) => {
+    const tpl = getTemplateObj(id);
+    if (!tpl) return id === "72" || id === "71";
+    const desc = (tpl.TemplateTypeDescription || "").toLowerCase();
+    const typeNum = Number(tpl.TemplateType);
+    return desc === "image" || desc === "video" || desc === "document" || typeNum === 2 || typeNum === 3;
+  };
+
+  const toggleSelectedTemplateId = (id: string) => {
+    setSelectedTemplateIds((prev) =>
+      prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]
+    );
+  };
+
+  // Templates actually used for this dispatch: round-robin list when multi-template mode is on
+  const activeDispatchTemplateIds = useMemo(() => {
+    if (multiTemplateMode && selectedTemplateIds.length > 0) return selectedTemplateIds;
+    return [selectedTemplateId];
+  }, [multiTemplateMode, selectedTemplateIds, selectedTemplateId]);
+
+  // Set default campaign name based on file. Reads the current name through the updater function
+  // (rather than in a `campaignName` dependency) so typing in that field doesn't re-trigger this.
   useEffect(() => {
-    if (fileName && !campaignName) {
-      const clean = fileName.replace(/\.[^/.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_");
-      setCampaignName(`EMI_${clean}_${selectedSheetName || "Batch"}`);
-    }
+    if (!fileName) return;
+    const clean = fileName.replace(/\.[^/.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_");
+    setCampaignName((prev) => prev || `EMI_${clean}_${selectedSheetName || "Batch"}`);
   }, [fileName, selectedSheetName]);
 
   // Comprehensive Auto-detect columns based on common real-world patterns & banking aliases
@@ -419,7 +483,7 @@ export default function ExcelEmiCampaign({
         }
       }
 
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(ws, { defval: "" });
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: "" });
       let cols: string[] = [];
       let rows = rawRows;
 
@@ -429,17 +493,17 @@ export default function ExcelEmiCampaign({
 
         // If headers appear merged or on row 2, inspect raw row arrays
         if (validKeys.length < 2) {
-          const rawArray = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: "" });
+          const rawArray = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "" });
           const headerRowIdx = rawArray.findIndex(
             (r) => Array.isArray(r) && r.filter((c) => String(c ?? "").trim().length > 0).length >= 2
           );
           if (headerRowIdx !== -1 && headerRowIdx < rawArray.length - 1) {
             const headerRow = rawArray[headerRowIdx].map((c) => String(c ?? "").trim());
-            const dataRows: Record<string, any>[] = [];
+            const dataRows: Record<string, unknown>[] = [];
             for (let ri = headerRowIdx + 1; ri < rawArray.length; ri++) {
               const rowArr = rawArray[ri];
               if (!rowArr || rowArr.every((c) => String(c ?? "").trim() === "")) continue;
-              const obj: Record<string, any> = {};
+              const obj: Record<string, unknown> = {};
               headerRow.forEach((h, ci) => {
                 if (h) obj[h] = rowArr[ci] ?? "";
               });
@@ -457,7 +521,7 @@ export default function ExcelEmiCampaign({
 
       // Ensure all cell values across all columns are cleaned of hyperlink formulas/tags
       const sanitizedRows = rows.map((r) => {
-        const cleanedRow: Record<string, any> = {};
+        const cleanedRow: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(r)) {
           cleanedRow[k] = typeof v === "string" ? cleanHyperlinkText(v) : v;
         }
@@ -531,9 +595,10 @@ export default function ExcelEmiCampaign({
       const buffer = await file.arrayBuffer();
       const sizeStr = (file.size / (1024 * 1024)).toFixed(2) + " MB";
       processWorkbookBuffer(buffer, file.name, sizeStr);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("[Excel Parse Error]:", err);
-      setParseError(err.message || "Failed to parse Excel file. Please ensure it is a valid .xlsx, .xls, or .csv file.");
+      const message = err instanceof Error ? err.message : "Failed to parse Excel file. Please ensure it is a valid .xlsx, .xls, or .csv file.";
+      setParseError(message);
     } finally {
       setParsingFile(false);
     }
@@ -609,9 +674,9 @@ export default function ExcelEmiCampaign({
       const buffer = await res.arrayBuffer();
       const sizeStr = (buffer.byteLength / (1024 * 1024)).toFixed(2) + " MB";
       processWorkbookBuffer(buffer, "Dec-25.xlsx", sizeStr);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("[Demo Load Error]:", err);
-      setParseError(err.message || "Failed to load sample Dec-25.xlsx.");
+      setParseError(err instanceof Error ? err.message : "Failed to load sample Dec-25.xlsx.");
     } finally {
       setParsingFile(false);
     }
@@ -623,7 +688,7 @@ export default function ExcelEmiCampaign({
     setCurrentPage(1);
 
     let activeCols: string[] = [];
-    let activeRowsList: Record<string, any>[] = [];
+    let activeRowsList: Record<string, unknown>[] = [];
 
     if (sheetName === "all") {
       activeCols = Array.from(new Set(sheets.flatMap((s) => s.columns)));
@@ -1026,7 +1091,7 @@ export default function ExcelEmiCampaign({
   }, [testDetails.amount, testDetails.currentRoi, testDetails.targetRoi, testDetails.tenure]);
 
   const testSampleString = useMemo(() => {
-    const mockRow: Record<string, any> = {
+    const mockRow: Record<string, unknown> = {
       [nameCol || "name"]: testDetails.name,
       [amountCol || "amount"]: testDetails.amount,
       [tenureCol || "tenure"]: testDetails.tenure,
@@ -1065,7 +1130,7 @@ export default function ExcelEmiCampaign({
     );
 
     return formatSampleStringForApi(sampleValues);
-  }, [variableSlots, testDetails, testCalc, nameCol, amountCol, tenureCol, roiCol, testExtraFields]);
+  }, [variableSlots, testDetails, testCalc, nameCol, amountCol, tenureCol, roiCol, phoneCol, testExtraFields]);
 
   // Load row 1 data into test details
   const handleLoadRowOneIntoTest = () => {
@@ -1191,13 +1256,15 @@ export default function ExcelEmiCampaign({
       if (data.success) {
         if (onRefreshMessages) onRefreshMessages();
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const isTimeout = err instanceof Error && err.name === "TimeoutError";
       setCustomTestResponse({
         success: false,
-        error:
-          err.name === "TimeoutError"
-            ? "Request timed out after 45s. Check network or gateway latency."
-            : err.message || "Network exception while contacting WhatsApp API.",
+        error: isTimeout
+          ? "Request timed out after 45s. Check network or gateway latency."
+          : err instanceof Error
+            ? err.message
+            : "Network exception while contacting WhatsApp API.",
       });
     } finally {
       setSendingCustomTest(false);
@@ -1211,9 +1278,16 @@ export default function ExcelEmiCampaign({
       return;
     }
 
-    if (isMediaTemplate && !headerFile) {
+    if (multiTemplateMode && selectedTemplateIds.length === 0) {
+      alert("Select at least one template for multi-template distribution.");
+      return;
+    }
+
+    const dispatchTemplateIds = activeDispatchTemplateIds;
+    const mediaTemplateNeedingFile = dispatchTemplateIds.find((id) => getIsMediaTemplate(id));
+    if (mediaTemplateNeedingFile && !headerFile) {
       alert(
-        `Template #${selectedTemplateId} (${currentTemplate?.TemplateName || "Selected"}) is an Image/Media template. Please upload a header image file before starting the batch.`
+        `Template #${mediaTemplateNeedingFile} (${getTemplateObj(mediaTemplateNeedingFile)?.TemplateName || "Selected"}) is an Image/Media template. Please upload a header image file before starting the batch.`
       );
       return;
     }
@@ -1244,14 +1318,33 @@ export default function ExcelEmiCampaign({
       return;
     }
 
-    const reqInfo = KNOWN_TEMPLATE_REQUIREMENTS[selectedTemplateId];
-    if (reqInfo && variableSlots.length !== reqInfo.count) {
-      const apply = window.confirm(
-        `⚠️ Variable Count Warning (Prevents Meta ErrorCode 33):\n\nTemplate #${selectedTemplateId} (${reqInfo.name}) expects EXACTLY ${reqInfo.count} variables, but you currently have ${variableSlots.length} variables configured.\n\nRequired variables: ${reqInfo.description}\n\nClick "OK" to automatically load the correct ${reqInfo.count}-slot preset now, or "Cancel" to send anyway.`
-      );
-      if (apply) {
-        applyPreset(reqInfo.presetKey);
-        return;
+    if (dispatchTemplateIds.length > 1) {
+      const mismatched = dispatchTemplateIds.filter((id) => {
+        const req = KNOWN_TEMPLATE_REQUIREMENTS[id];
+        return req && variableSlots.length !== req.count;
+      });
+      if (mismatched.length > 0) {
+        const details = mismatched
+          .map((id) => `#${id} expects ${KNOWN_TEMPLATE_REQUIREMENTS[id].count}`)
+          .join(", ");
+        if (
+          !window.confirm(
+            `⚠️ Variable Count Warning (Prevents Meta ErrorCode 33):\n\nYou currently have ${variableSlots.length} variables configured, but these selected templates expect a different count: ${details}.\n\nClick "OK" to send anyway, or "Cancel" to review your variable slots.`
+          )
+        ) {
+          return;
+        }
+      }
+    } else {
+      const reqInfo = KNOWN_TEMPLATE_REQUIREMENTS[selectedTemplateId];
+      if (reqInfo && variableSlots.length !== reqInfo.count) {
+        const apply = window.confirm(
+          `⚠️ Variable Count Warning (Prevents Meta ErrorCode 33):\n\nTemplate #${selectedTemplateId} (${reqInfo.name}) expects EXACTLY ${reqInfo.count} variables, but you currently have ${variableSlots.length} variables configured.\n\nRequired variables: ${reqInfo.description}\n\nClick "OK" to automatically load the correct ${reqInfo.count}-slot preset now, or "Cancel" to send anyway.`
+        );
+        if (apply) {
+          applyPreset(reqInfo.presetKey);
+          return;
+        }
       }
     }
 
@@ -1264,7 +1357,12 @@ export default function ExcelEmiCampaign({
       ? `Retry dispatching to ${itemsToProcess.length} previously failed recipients?`
       : `Are you sure you want to launch this campaign to ${itemsToProcess.length} recipients?${filterNotice}`;
 
-    const confirmMsg = `${confirmPrefix}\n\n• Template: #${selectedTemplateId} (${currentTemplate?.TemplateName || "Selected"})\n• Throttle: ${throttleDelayMs}ms delay between requests\n• Target ROI: ${targetRoi}%\n• Sample: "${itemsToProcess[0]?.sampleString || ""}"`;
+    const templateSummary =
+      dispatchTemplateIds.length > 1
+        ? `${dispatchTemplateIds.length} templates, round-robin (#${dispatchTemplateIds.join(", #")})`
+        : `#${selectedTemplateId} (${currentTemplate?.TemplateName || "Selected"})`;
+
+    const confirmMsg = `${confirmPrefix}\n\n• Template: ${templateSummary}\n• Throttle: ${throttleDelayMs}ms delay between requests\n• Target ROI: ${targetRoi}%\n• Sample: "${itemsToProcess[0]?.sampleString || ""}"`;
     if (!window.confirm(confirmMsg)) return;
 
     // Reset controls
@@ -1277,6 +1375,7 @@ export default function ExcelEmiCampaign({
     let currentSuccess = isRetryMode ? stats.success : 0;
     let currentFailed = 0;
     let currentSkipped = isRetryMode ? stats.skipped : 0;
+    let currentCompleted = 0;
     const newFailedItems: RowProcessingResult[] = [];
 
     if (!isRetryMode) {
@@ -1288,28 +1387,39 @@ export default function ExcelEmiCampaign({
       setFailedRowsList([]);
     }
 
+    // Per-template assigned/success/failed/skipped counters (round-robin breakdown)
+    const assignedCounts: Record<string, number> = {};
+    dispatchTemplateIds.forEach((id) => (assignedCounts[id] = 0));
     for (let i = 0; i < itemsToProcess.length; i++) {
-      if (isAbortedRef.current) {
-        setDispatchStatus("aborted");
-        break;
-      }
+      const id = dispatchTemplateIds[i % dispatchTemplateIds.length];
+      assignedCounts[id] = (assignedCounts[id] || 0) + 1;
+    }
 
-      while (isPausedRef.current && !isAbortedRef.current) {
-        await new Promise((r) => setTimeout(r, 300));
-      }
+    const templateCounters: Record<
+      string,
+      { name: string; assigned: number; success: number; failed: number; skipped: number }
+    > = {};
+    dispatchTemplateIds.forEach((id) => {
+      const prevEntry = isRetryMode ? perTemplateStats[id] : undefined;
+      templateCounters[id] = {
+        name: getTemplateObj(id)?.TemplateName || `#${id}`,
+        assigned: (prevEntry?.assigned || 0) + (assignedCounts[id] || 0),
+        success: prevEntry?.success || 0,
+        failed: 0,
+        skipped: prevEntry?.skipped || 0,
+      };
+    });
+    setPerTemplateStats(templateCounters);
 
-      if (isAbortedRef.current) {
-        setDispatchStatus("aborted");
-        break;
-      }
+    // Process a single row: validates, sends via its assigned template, and records results
+    const processOne = async (item: RowProcessingResult, i: number) => {
+      const rowTemplateId = dispatchTemplateIds[i % dispatchTemplateIds.length];
 
-      const item = itemsToProcess[i];
-      setProgressIndex(i + 1);
-
-      // Validate phone number
       if (!item.phoneInfo.isValid) {
         currentSkipped++;
+        templateCounters[rowTemplateId].skipped++;
         setStats({ success: currentSuccess, failed: currentFailed, skipped: currentSkipped });
+        setPerTemplateStats({ ...templateCounters });
         setDispatchLogs((prev) => [
           {
             id: `log-${Date.now()}-${i}`,
@@ -1323,20 +1433,22 @@ export default function ExcelEmiCampaign({
           },
           ...prev.slice(0, 49),
         ]);
-        continue;
+        return;
       }
 
       try {
+        const rowTemplate = getTemplateObj(rowTemplateId);
+
         const formData = new FormData();
         formData.append("action", "send-message");
         formData.append("quickNumber", item.phoneInfo.formatted);
-        formData.append("templateId", selectedTemplateId);
+        formData.append("templateId", rowTemplateId);
         formData.append("sample", item.sampleString);
         formData.append("campaignName", `${campaignName || "Bulk"}_Row${item.rowIndex}`);
         if (apiTokenOverride) formData.append("apiToken", apiTokenOverride);
-        if (currentTemplate?.TemplateName) formData.append("templateName", currentTemplate.TemplateName);
-        if (currentTemplate?.TemplateTypeDescription) {
-          formData.append("templateType", currentTemplate.TemplateTypeDescription);
+        if (rowTemplate?.TemplateName) formData.append("templateName", rowTemplate.TemplateName);
+        if (rowTemplate?.TemplateTypeDescription) {
+          formData.append("templateType", rowTemplate.TemplateTypeDescription);
         }
         if (headerFile) {
           formData.append("templateFile", headerFile);
@@ -1353,7 +1465,9 @@ export default function ExcelEmiCampaign({
 
         if (data.success && data.campaignId) {
           currentSuccess++;
+          templateCounters[rowTemplateId].success++;
           setStats({ success: currentSuccess, failed: currentFailed, skipped: currentSkipped });
+          setPerTemplateStats({ ...templateCounters });
           setDispatchLogs((prev) => [
             {
               id: `log-${Date.now()}-${i}`,
@@ -1369,9 +1483,11 @@ export default function ExcelEmiCampaign({
           ]);
         } else {
           currentFailed++;
+          templateCounters[rowTemplateId].failed++;
           newFailedItems.push(item);
           setFailedRowsList([...newFailedItems]);
           setStats({ success: currentSuccess, failed: currentFailed, skipped: currentSkipped });
+          setPerTemplateStats({ ...templateCounters });
           setDispatchLogs((prev) => [
             {
               id: `log-${Date.now()}-${i}`,
@@ -1386,11 +1502,14 @@ export default function ExcelEmiCampaign({
             ...prev.slice(0, 49),
           ]);
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         currentFailed++;
+        templateCounters[rowTemplateId].failed++;
         newFailedItems.push(item);
         setFailedRowsList([...newFailedItems]);
         setStats({ success: currentSuccess, failed: currentFailed, skipped: currentSkipped });
+        setPerTemplateStats({ ...templateCounters });
+        const isTimeout = err instanceof Error && err.name === "TimeoutError";
         setDispatchLogs((prev) => [
           {
             id: `log-${Date.now()}-${i}`,
@@ -1399,18 +1518,74 @@ export default function ExcelEmiCampaign({
             name: item.name,
             phone: item.phoneInfo.formatted,
             status: "FAILED",
-            error:
-              err.name === "TimeoutError"
-                ? "Request timed out after 45s"
-                : err.message || "Network exception",
+            error: isTimeout
+              ? "Request timed out after 45s"
+              : err instanceof Error
+                ? err.message
+                : "Network exception",
             sampleString: item.sampleString,
           },
           ...prev.slice(0, 49),
         ]);
       }
 
-      if (i < itemsToProcess.length - 1 && throttleDelayMs > 0) {
-        await new Promise((r) => setTimeout(r, throttleDelayMs));
+      currentCompleted++;
+      setProgressIndex(currentCompleted);
+    };
+
+    if (parallelMode && concurrency > 1) {
+      // Concurrent worker pool: each worker pulls the next row in order until the queue is drained
+      let nextIndex = 0;
+      const pullNext = () => {
+        if (nextIndex >= itemsToProcess.length) return -1;
+        const idx = nextIndex;
+        nextIndex++;
+        return idx;
+      };
+
+      const worker = async () => {
+        while (true) {
+          if (isAbortedRef.current) return;
+          while (isPausedRef.current && !isAbortedRef.current) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
+          if (isAbortedRef.current) return;
+
+          const idx = pullNext();
+          if (idx === -1) return;
+
+          await processOne(itemsToProcess[idx], idx);
+
+          if (throttleDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, throttleDelayMs));
+          }
+        }
+      };
+
+      const workerCount = Math.max(1, Math.min(concurrency, itemsToProcess.length));
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (isAbortedRef.current) setDispatchStatus("aborted");
+    } else {
+      for (let i = 0; i < itemsToProcess.length; i++) {
+        if (isAbortedRef.current) {
+          setDispatchStatus("aborted");
+          break;
+        }
+
+        while (isPausedRef.current && !isAbortedRef.current) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+
+        if (isAbortedRef.current) {
+          setDispatchStatus("aborted");
+          break;
+        }
+
+        await processOne(itemsToProcess[i], i);
+
+        if (i < itemsToProcess.length - 1 && throttleDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, throttleDelayMs));
+        }
       }
     }
 
@@ -1453,10 +1628,11 @@ export default function ExcelEmiCampaign({
       <div className="bg-white border border-[#E5E5E5] rounded-[28px] p-4 sm:p-8 shadow-[0_2px_16px_-3px_rgba(50,50,93,0.06),0_4px_6px_-2px_rgba(0,0,0,0.03)] relative overflow-hidden">
         {/* Subtle decorative Misty Skyline image from homepage */}
         <div className="absolute right-0 top-0 bottom-0 w-1/2 opacity-15 pointer-events-none overflow-hidden">
-          <img
+          <Image
             src="/Misty India Skyline with Orbital Arcs.webp"
             alt=""
-            className="w-full h-full object-cover object-left"
+            fill
+            className="object-cover object-left"
           />
         </div>
         <div className="absolute top-0 right-0 w-96 h-96 bg-brand-500/5 rounded-full blur-3xl pointer-events-none" />
@@ -1797,8 +1973,8 @@ export default function ExcelEmiCampaign({
                     </label>
                     <select
                       value={columnFilterCondition}
-                      onChange={(e: any) => {
-                        setColumnFilterCondition(e.target.value);
+                      onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+                        setColumnFilterCondition(e.target.value as typeof columnFilterCondition);
                         setCurrentPage(1);
                       }}
                       className="max-sm:min-h-11 w-full bg-white border border-[#D4D4D4] rounded-xl px-3 py-2 max-sm:text-base text-xs text-[#2E2E2E] font-medium focus:outline-none focus:border-[#FF5A00] focus:ring-2 focus:ring-[#FF5A00]/20 shadow-xs"
@@ -2391,42 +2567,88 @@ export default function ExcelEmiCampaign({
                     )}
                   </div>
 
-                  <select
-                    value={selectedTemplateId}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSelectedTemplateId(val);
-                      const req = KNOWN_TEMPLATE_REQUIREMENTS[val];
-                      if (req && req.presetKey) {
-                        applyPreset(req.presetKey);
-                      }
-                    }}
-                    className="max-sm:min-h-11 w-full bg-white border border-[#D4D4D4] rounded-xl px-3 py-2.5 max-sm:text-base text-xs text-[#2E2E2E] focus:outline-none focus:border-[#FF5A00] focus:ring-2 focus:ring-[#FF5A00]/20 font-medium transition shadow-sm"
-                  >
-                    {templatesList.map((tpl) => (
-                      <option key={tpl.WhatsAppTemplateId} value={tpl.WhatsAppTemplateId}>
-                        #{tpl.WhatsAppTemplateId}: {tpl.TemplateName} (
-                        {tpl.TemplateTypeDescription || "Text"} &bull; {tpl.TemplateCategory || "Utility"}) [
-                        {tpl.TemplateStatusDescription}]
-                      </option>
-                    ))}
-                    {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "78") && (
-                      <option value="78">#78: excelv3 (Image &bull; Utility) [APPROVED]</option>
-                    )}
-                    {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "77") && (
-                      <option value="77">#77: excelv2 (Image &bull; Marketing) [APPROVED]</option>
-                    )}
-                    {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "72") && (
-                      <option value="72">#72: reduce_emi (Image &bull; Utility) [APPROVED]</option>
-                    )}
-                    {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "71") && (
-                      <option value="71">#71: crminqueri (Image &bull; Marketing) [APPROVED]</option>
-                    )}
-                  </select>
+                  <label className="mt-1.5 mb-2 flex items-center gap-2 text-[11px] font-semibold text-[#2E2E2E] select-none cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={multiTemplateMode}
+                      onChange={(e) => {
+                        setMultiTemplateMode(e.target.checked);
+                        if (e.target.checked && selectedTemplateIds.length === 0) {
+                          setSelectedTemplateIds([selectedTemplateId]);
+                        }
+                      }}
+                      className="w-4 h-4 accent-[#FF5A00]"
+                    />
+                    Distribute across multiple templates (round-robin, same row order &amp; variables for each)
+                  </label>
+
+                  {!multiTemplateMode ? (
+                    <select
+                      value={selectedTemplateId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedTemplateId(val);
+                        const req = KNOWN_TEMPLATE_REQUIREMENTS[val];
+                        if (req && req.presetKey) {
+                          applyPreset(req.presetKey);
+                        }
+                      }}
+                      className="max-sm:min-h-11 w-full bg-white border border-[#D4D4D4] rounded-xl px-3 py-2.5 max-sm:text-base text-xs text-[#2E2E2E] focus:outline-none focus:border-[#FF5A00] focus:ring-2 focus:ring-[#FF5A00]/20 font-medium transition shadow-sm"
+                    >
+                      {templatesList.map((tpl) => (
+                        <option key={tpl.WhatsAppTemplateId} value={tpl.WhatsAppTemplateId}>
+                          #{tpl.WhatsAppTemplateId}: {tpl.TemplateName} (
+                          {tpl.TemplateTypeDescription || "Text"} &bull; {tpl.TemplateCategory || "Utility"}) [
+                          {tpl.TemplateStatusDescription}]
+                        </option>
+                      ))}
+                      {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "78") && (
+                        <option value="78">#78: excelv3 (Image &bull; Utility) [APPROVED]</option>
+                      )}
+                      {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "77") && (
+                        <option value="77">#77: excelv2 (Image &bull; Marketing) [APPROVED]</option>
+                      )}
+                      {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "72") && (
+                        <option value="72">#72: reduce_emi (Image &bull; Utility) [APPROVED]</option>
+                      )}
+                      {!templatesList.some((t) => String(t.WhatsAppTemplateId) === "71") && (
+                        <option value="71">#71: crminqueri (Image &bull; Marketing) [APPROVED]</option>
+                      )}
+                    </select>
+                  ) : (
+                    <div className="border border-[#D4D4D4] rounded-xl p-2.5 max-h-56 overflow-y-auto space-y-1 bg-[#FAFAFA]">
+                      {allTemplateOptions.map((tpl) => {
+                        const id = String(tpl.WhatsAppTemplateId);
+                        const checked = selectedTemplateIds.includes(id);
+                        return (
+                          <label
+                            key={id}
+                            className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white cursor-pointer text-xs text-[#2E2E2E]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSelectedTemplateId(id)}
+                              className="w-4 h-4 accent-[#FF5A00]"
+                            />
+                            <span className="font-medium">
+                              #{id}: {tpl.TemplateName} (
+                              {tpl.TemplateTypeDescription || "Text"} &bull; {tpl.TemplateCategory || "Utility"})
+                            </span>
+                          </label>
+                        );
+                      })}
+                      <p className="pt-1 text-[11px] text-[#737373]">
+                        {selectedTemplateIds.length === 0
+                          ? "Select at least one template."
+                          : `${selectedTemplateIds.length} template${selectedTemplateIds.length > 1 ? "s" : ""} selected. Rows will cycle through them in order: #${selectedTemplateIds.join(", #")}.`}
+                      </p>
+                    </div>
+                  )}
 
                   {/* Template Variable Count Requirements & Mismatch Alert */}
                   <div className="mt-2 text-xs">
-                    {(() => {
+                    {!multiTemplateMode && (() => {
                       const req = KNOWN_TEMPLATE_REQUIREMENTS[selectedTemplateId];
                       if (!req) {
                         return (
@@ -2538,9 +2760,12 @@ export default function ExcelEmiCampaign({
                     <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-white border border-[#E5E5E5] shadow-sm">
                       <div className="flex flex-wrap items-center gap-3">
                         {headerFilePreview ? (
-                          <img
+                          <Image
                             src={headerFilePreview}
                             alt="Header preview"
+                            width={48}
+                            height={48}
+                            unoptimized
                             className="w-12 h-12 object-cover rounded-lg border border-slate-200"
                           />
                         ) : (
@@ -2933,7 +3158,7 @@ export default function ExcelEmiCampaign({
                                           ...testExtraFields.reduce((acc, f) => {
                                             if (f.key.trim()) acc[f.key.trim()] = f.value;
                                             return acc;
-                                          }, {} as Record<string, any>),
+                                          }, {} as Record<string, string>),
                                         },
                                       {
                                         nameCol: nameCol || "name",
@@ -2958,7 +3183,7 @@ export default function ExcelEmiCampaign({
                               <select
                                 value={slot.sourceType}
                                 onChange={(e) => {
-                                  const val = e.target.value as any;
+                                  const val = e.target.value as VariableSourceType;
                                   if (val === "difference") {
                                     updateVariableSlot(idx, {
                                       mode: "difference",
@@ -3758,9 +3983,12 @@ export default function ExcelEmiCampaign({
                     <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FFF8F3] border border-slate-200">
                       <div className="flex flex-wrap items-center gap-3">
                         {headerFilePreview ? (
-                          <img
+                          <Image
                             src={headerFilePreview}
                             alt="Header preview"
+                            width={48}
+                            height={48}
+                            unoptimized
                             className="w-12 h-12 object-cover rounded-lg border border-slate-200 shadow-2xs"
                           />
                         ) : (
@@ -4130,6 +4358,36 @@ export default function ExcelEmiCampaign({
                   <p className="text-[11px] text-[#737373]">
                     Paces requests to prevent WhatsApp rate limits &amp; carrier blocking
                   </p>
+
+                  <div className="pt-2 border-t border-[#E5E5E5]">
+                    <label className="flex items-center gap-2 text-xs font-bold text-[#2E2E2E] select-none cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={parallelMode}
+                        onChange={(e) => setParallelMode(e.target.checked)}
+                        className="w-4 h-4 accent-[#FF5A00]"
+                      />
+                      Send in parallel
+                    </label>
+                    {parallelMode && (
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        <input
+                          type="number"
+                          min={2}
+                          max={20}
+                          value={concurrency}
+                          onChange={(e) => setConcurrency(Math.max(1, parseInt(e.target.value, 10) || 5))}
+                          className="max-sm:min-h-11 w-20 bg-white border border-[#D4D4D4] rounded-xl px-3 py-1.5 max-sm:text-base text-xs text-[#2E2E2E] font-mono focus:outline-none focus:border-[#FF5A00] text-center font-bold shadow-xs"
+                        />
+                        <span className="text-xs text-[#737373]">concurrent requests</span>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-[#737373] mt-1">
+                      {parallelMode
+                        ? "Fires several requests at once instead of one-by-one. Faster, but more likely to hit WhatsApp/Meta rate limits — keep concurrency modest."
+                        : "Requests are sent one at a time, each waited on before the next."}
+                    </p>
+                  </div>
                 </div>
               </div>
             </div>
@@ -4262,6 +4520,65 @@ export default function ExcelEmiCampaign({
                   <span className="font-bold text-[#2E2E2E]">
                     {((progressIndex / totalToProcess) * 100 || 0).toFixed(1)}% Completed
                   </span>
+                </div>
+              </div>
+            )}
+
+            {/* Per-Template Breakdown */}
+            {Object.keys(perTemplateStats).length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-[#E5E5E5]">
+                <span className="text-xs font-bold text-[#2E2E2E]">
+                  Per-Template Breakdown{Object.keys(perTemplateStats).length > 1 ? " (Round-Robin)" : ""}
+                </span>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="text-left text-[#737373] border-b border-[#E5E5E5]">
+                        <th className="py-1.5 pr-3 font-semibold">Template</th>
+                        <th className="py-1.5 px-3 font-semibold text-center">Assigned</th>
+                        <th className="py-1.5 px-3 font-semibold text-center text-[#15803D]">Sent</th>
+                        <th className="py-1.5 px-3 font-semibold text-center text-red-700">Failed</th>
+                        <th className="py-1.5 px-3 font-semibold text-center text-amber-700">Skipped</th>
+                        <th className="py-1.5 pl-3 font-semibold">Progress</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(perTemplateStats).map(([id, s]) => {
+                        const done = s.success + s.failed + s.skipped;
+                        const pct = s.assigned > 0 ? Math.min(100, (done / s.assigned) * 100) : 0;
+                        return (
+                          <tr key={id} className="border-b border-[#F5F5F5] last:border-0">
+                            <td className="py-1.5 pr-3 font-medium text-[#2E2E2E]">
+                              #{id} {s.name}
+                            </td>
+                            <td className="py-1.5 px-3 text-center font-mono">{s.assigned}</td>
+                            <td className="py-1.5 px-3 text-center font-mono text-[#15803D] font-bold">
+                              {s.success}
+                            </td>
+                            <td className="py-1.5 px-3 text-center font-mono text-red-700 font-bold">
+                              {s.failed}
+                            </td>
+                            <td className="py-1.5 px-3 text-center font-mono text-amber-700 font-bold">
+                              {s.skipped}
+                            </td>
+                            <td className="py-1.5 pl-3">
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 min-w-[60px] bg-[#E5E5E5] h-1.5 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#FF5A00] transition-all duration-300"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                                <span className="text-[11px] text-[#737373] font-mono w-10 text-right">
+                                  {done}/{s.assigned}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}
