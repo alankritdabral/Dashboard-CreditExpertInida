@@ -56,6 +56,7 @@ export interface Lead {
   employeeNetSalary: number | null; // what the employee verified with the customer by phone
   ongoingEmi: number | null;
   loanAmount: number | null; // what the customer picked on the loan-amount slider, personal-loan/debt-consolidation forms only
+  pagePath: string | null; // the website page the customer was on when they submitted this enquiry
   city: string | null;
   source: string;
   status: LeadStatus;
@@ -120,6 +121,7 @@ function normalizeLead(l: Lead): Lead {
     ...l,
     employeeNetSalary: l.employeeNetSalary ?? null,
     loanAmount: l.loanAmount ?? null,
+    pagePath: l.pagePath ?? null,
     followUpAt: l.followUpAt ?? null,
     updateLog: Array.isArray(l.updateLog) ? l.updateLog : [],
     bureau: l.bureau ?? null,

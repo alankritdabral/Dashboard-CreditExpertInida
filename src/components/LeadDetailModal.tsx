@@ -506,6 +506,14 @@ export function LeadDetailModal({
                     <dt className="text-slate-500">City</dt>
                     <dd className="font-semibold text-[#2E2E2E]">{lead.city || "—"}</dd>
                   </div>
+                  {lead.pagePath && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-slate-500">Came from</dt>
+                      <dd className="font-semibold text-[#2E2E2E] text-right truncate max-w-[60%]" title={lead.pagePath}>
+                        {lead.pagePath}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-sm">

@@ -894,6 +894,7 @@ export function LeadsPanel({ isAdmin, onNewLeadsCount }: { isAdmin: boolean; onN
                   <p className="text-xs text-slate-600">
                     {l.requirement} · Salary {rupees(l.netSalary)} · EMI {rupees(l.ongoingEmi)} · Outstanding {rupees(l.totalOutstanding)}
                     {l.city ? ` · ${l.city}` : ""}
+                    {l.pagePath ? ` · from ${l.pagePath}` : ""}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {(kinds.get(l.id) || []).map((k) => (
