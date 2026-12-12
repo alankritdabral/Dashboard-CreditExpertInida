@@ -1,12 +1,13 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { parseBureauData } from '@/lib/bureauParsers';
+import { parseBureauData, unwrapCrifPayload } from '@/lib/bureauParsers';
 
-const extractContactInfo = (bureau: string, data: any) => {
+const extractContactInfo = (bureau: string, rawData: any) => {
   let latestAddress = "N/A";
   let latestEmail = "N/A";
   let latestPhone = "N/A";
-  if (!data) return { latestAddress, latestEmail, latestPhone };
+  if (!rawData) return { latestAddress, latestEmail, latestPhone };
+  const data = bureau.startsWith("crif") ? unwrapCrifPayload(rawData) : rawData;
   const strData = JSON.stringify(data);
 
   if (bureau.startsWith("crif")) {
@@ -68,7 +69,8 @@ const getExperianPaymentHistory = (cibilData: any, accountNumber: string) => {
 
 const getCrifPaymentHistory = (cibilData: any, accountNumber: string) => {
   try {
-    const responses = cibilData?.result_json?.parsed_data?.["B2C-REPORT"]?.["REPORT-DATA"]?.["STANDARD-DATA"]?.RESPONSES?.RESPONSE || [];
+    const data = unwrapCrifPayload(cibilData);
+    const responses = data?.result_json?.parsed_data?.["B2C-REPORT"]?.["REPORT-DATA"]?.["STANDARD-DATA"]?.RESPONSES?.RESPONSE || [];
     const accList = Array.isArray(responses) ? responses : [responses];
     const acc = accList.find((a: any) => {
       const an = a?.["ACCOUNT-NUMBER"] || "";

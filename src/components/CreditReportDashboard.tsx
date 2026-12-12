@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Check, Plus, Loader2, Trash2, Download, AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
 import { analyzeLenderEligibility, getDefaultFoir } from "@/lib/lenderEngine";
 import { classifyLoanType } from "@/lib/loanType";
-import { parseBureauData } from "@/lib/bureauParsers";
+import { parseBureauData, unwrapCrifPayload } from "@/lib/bureauParsers";
 import { searchEmployers, EmployerResult } from "@/lib/employerLookup";
 import { useEffect } from "react";
 import { generatePDFReport } from "@/lib/pdfGenerator";
@@ -202,10 +202,11 @@ export function CreditReportDashboard({ bureau, cibilData, formData }: any) {
   const isCrif = formData.bureau.startsWith("crif");
   const isExperian = formData.bureau.startsWith("experian");
 
-  const extractContactInfo = (bureau: string, data: any) => {
+  const extractContactInfo = (bureau: string, rawData: any) => {
     let latestAddress = "N/A";
     let latestEmail = "N/A";
-    if (!data) return { latestAddress, latestEmail };
+    if (!rawData) return { latestAddress, latestEmail };
+    const data = bureau.startsWith("crif") ? unwrapCrifPayload(rawData) : rawData;
     const strData = JSON.stringify(data);
 
     if (bureau.startsWith("crif")) {

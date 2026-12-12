@@ -118,10 +118,26 @@ function getAccountTypeString(code: string | undefined | null, fallback: string 
   return fallback || strCode || "Unknown";
 }
 
-export function parseBureauData(bureau: string, data: any): ParsedBureauData {
+/**
+ * A manual dashboard CRIF pull unwraps IDSPay's top-level "data" envelope before saving
+ * (CibilFetchForm sends `resData.data || resData`), so stored reports normally have
+ * `result_json`/`credit_report` at the top. A direct backend pull (e.g. the website's
+ * auto-CRIF lead gate) saves the IDSPay response as-is, envelope included, so the same
+ * fields sit one level deeper under `.data`. Unwrap that extra layer when present so every
+ * CRIF report renders the same way regardless of which path saved it.
+ */
+export function unwrapCrifPayload(data: any): any {
+  if (!data) return data;
+  if (data.result_json || data.credit_report) return data;
+  if (data.data && (data.data.result_json || data.data.credit_report)) return data.data;
+  return data;
+}
+
+export function parseBureauData(bureau: string, rawData: any): ParsedBureauData {
   const isEquifax = bureau.startsWith("v2");
   const isExperian = bureau.startsWith("experian");
   const isCrif = bureau.startsWith("crif");
+  const data = isCrif ? unwrapCrifPayload(rawData) : rawData;
 
   let accountSummary: BureauSummary | null = null;
   let inquirySummary: BureauInquirySummary | null = null;
