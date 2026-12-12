@@ -114,6 +114,8 @@ interface RowProcessingResult {
   currentRoi: number;
   calc: EmiCalculationResult;
   sampleString: string;
+  // The template this row was actually sent with; stamped on failure so a retry reuses it instead of re-assigning
+  assignedTemplateId?: string;
 }
 
 interface DispatchLogItem {
@@ -194,6 +196,8 @@ export default function ExcelEmiCampaign({
     validRatio: number;
   } | null>(null);
   const [tenureUnit, setTenureUnit] = useState<"months" | "years">("months");
+  // Used for any row whose tenure cell is missing/blank/unparsable, in months (independent of tenureUnit)
+  const [defaultTenureMonths, setDefaultTenureMonths] = useState<number>(72);
   const [targetRoi, setTargetRoi] = useState<number>(9.99);
 
   // 3. Template & Media State
@@ -243,6 +247,7 @@ export default function ExcelEmiCampaign({
   const [throttleDelayMs, setThrottleDelayMs] = useState<number>(400);
   const [parallelMode, setParallelMode] = useState<boolean>(false);
   const [concurrency, setConcurrency] = useState<number>(5);
+  const [parallelPerTemplate, setParallelPerTemplate] = useState<boolean>(false);
   const [perTemplateStats, setPerTemplateStats] = useState<
     Record<string, { name: string; assigned: number; success: number; failed: number; skipped: number }>
   >({});
@@ -266,6 +271,29 @@ export default function ExcelEmiCampaign({
   // Refs for pause/stop control
   const isPausedRef = useRef(false);
   const isAbortedRef = useRef(false);
+
+  // Scheduled launch state ("Launch Later")
+  const [scheduleEnabled, setScheduleEnabled] = useState<boolean>(false);
+  const [scheduledAt, setScheduledAt] = useState<string>("");
+  const [scheduledCountdown, setScheduledCountdown] = useState<string>("");
+  const scheduleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const clearScheduledLaunch = () => {
+    if (scheduleTimeoutRef.current) {
+      clearTimeout(scheduleTimeoutRef.current);
+      scheduleTimeoutRef.current = null;
+    }
+    if (scheduleIntervalRef.current) {
+      clearInterval(scheduleIntervalRef.current);
+      scheduleIntervalRef.current = null;
+    }
+    setScheduledCountdown("");
+  };
+
+  useEffect(() => {
+    return () => clearScheduledLaunch();
+  }, []);
 
   // Current active template object
   const currentTemplate = useMemo(() => {
@@ -323,6 +351,10 @@ export default function ExcelEmiCampaign({
     if (multiTemplateMode && selectedTemplateIds.length > 0) return selectedTemplateIds;
     return [selectedTemplateId];
   }, [multiTemplateMode, selectedTemplateIds, selectedTemplateId]);
+
+  // Whether the per-template-thread lane mode will actually run for the current settings (UI-facing)
+  const useTemplateLanesUi =
+    multiTemplateMode && parallelPerTemplate && selectedTemplateIds.length > 1;
 
   // Builds a per-row template-id assignment for a dispatch, per the chosen distribution mode:
   // - roundRobin: cycles through templateIds in order
@@ -886,11 +918,14 @@ export default function ExcelEmiCampaign({
       const rawAmt = String(row[amountCol] ?? "").replace(/,/g, "").trim();
       const principal = parseFloat(rawAmt) || 0;
 
-      // Parse tenure
+      // Parse tenure; fall back to the configured default when the cell is missing/blank/unparsable
       const rawTenure = String(row[tenureCol] ?? "").replace(/,/g, "").trim();
       let tenure = parseInt(rawTenure, 10) || 0;
       if (tenureUnit === "years" && tenure > 0) {
         tenure = tenure * 12;
+      }
+      if (tenure <= 0) {
+        tenure = defaultTenureMonths;
       }
 
       // Parse ROI
@@ -932,6 +967,7 @@ export default function ExcelEmiCampaign({
     nameCol,
     amountCol,
     tenureCol,
+    defaultTenureMonths,
     roiCol,
     phoneCol,
     phoneFormatMode,
@@ -1437,12 +1473,12 @@ export default function ExcelEmiCampaign({
       setFailedRowsList([]);
     }
 
-    // Per-row template assignment, computed once up front per the chosen distribution mode
-    const rowTemplateAssignment = buildTemplateAssignment(
-      itemsToProcess.length,
-      dispatchTemplateIds,
-      templateDistributionMode
-    );
+    // Per-row template assignment, computed once up front per the chosen distribution mode.
+    // On a retry, reuse each row's originally-assigned template instead of re-distributing
+    // the smaller retry subset (which would scramble chunk/random assignments).
+    const rowTemplateAssignment = isRetryMode
+      ? itemsToProcess.map((item) => item.assignedTemplateId || dispatchTemplateIds[0])
+      : buildTemplateAssignment(itemsToProcess.length, dispatchTemplateIds, templateDistributionMode);
 
     // Per-template assigned/success/failed/skipped counters
     const assignedCounts: Record<string, number> = {};
@@ -1540,7 +1576,7 @@ export default function ExcelEmiCampaign({
         } else {
           currentFailed++;
           templateCounters[rowTemplateId].failed++;
-          newFailedItems.push(item);
+          newFailedItems.push({ ...item, assignedTemplateId: rowTemplateId });
           setFailedRowsList([...newFailedItems]);
           setStats({ success: currentSuccess, failed: currentFailed, skipped: currentSkipped });
           setPerTemplateStats({ ...templateCounters });
@@ -1561,7 +1597,7 @@ export default function ExcelEmiCampaign({
       } catch (err: unknown) {
         currentFailed++;
         templateCounters[rowTemplateId].failed++;
-        newFailedItems.push(item);
+        newFailedItems.push({ ...item, assignedTemplateId: rowTemplateId });
         setFailedRowsList([...newFailedItems]);
         setStats({ success: currentSuccess, failed: currentFailed, skipped: currentSkipped });
         setPerTemplateStats({ ...templateCounters });
@@ -1589,7 +1625,38 @@ export default function ExcelEmiCampaign({
       setProgressIndex(currentCompleted);
     };
 
-    if (parallelMode && concurrency > 1) {
+    const useTemplateLanes =
+      multiTemplateMode && parallelPerTemplate && dispatchTemplateIds.length > 1;
+
+    if (useTemplateLanes) {
+      // One concurrent lane per template: each lane processes only the rows assigned to its
+      // template, in order, pacing itself with throttleDelayMs; all lanes run side by side.
+      const indicesByTemplate = new Map<string, number[]>();
+      rowTemplateAssignment.forEach((id, idx) => {
+        if (!indicesByTemplate.has(id)) indicesByTemplate.set(id, []);
+        indicesByTemplate.get(id)!.push(idx);
+      });
+
+      const runLane = async (indices: number[]) => {
+        for (let k = 0; k < indices.length; k++) {
+          if (isAbortedRef.current) return;
+          while (isPausedRef.current && !isAbortedRef.current) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
+          if (isAbortedRef.current) return;
+
+          const idx = indices[k];
+          await processOne(itemsToProcess[idx], idx);
+
+          if (k < indices.length - 1 && throttleDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, throttleDelayMs));
+          }
+        }
+      };
+
+      await Promise.all(Array.from(indicesByTemplate.values(), (indices) => runLane(indices)));
+      if (isAbortedRef.current) setDispatchStatus("aborted");
+    } else if (parallelMode && concurrency > 1) {
       // Concurrent worker pool: each worker pulls the next row in order until the queue is drained
       let nextIndex = 0;
       const pullNext = () => {
@@ -2334,6 +2401,22 @@ export default function ExcelEmiCampaign({
                 <p className="text-[11px] text-[#737373] mt-1 truncate">
                   e.g. TENOR ({tenureUnit === "months" ? "Months" : "Years"})
                 </p>
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <span className="text-[11px] text-[#737373] whitespace-nowrap">
+                    Default if missing:
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={480}
+                    value={defaultTenureMonths}
+                    onChange={(e) =>
+                      setDefaultTenureMonths(Math.max(1, parseInt(e.target.value, 10) || 72))
+                    }
+                    className="max-sm:min-h-11 w-16 bg-white border border-[#D4D4D4] rounded-lg px-2 py-0.5 max-sm:text-base text-[11px] text-[#2E2E2E] font-mono font-bold focus:outline-none focus:border-[#FF5A00] text-center shadow-xs"
+                  />
+                  <span className="text-[11px] text-[#737373]">months</span>
+                </div>
               </div>
 
               {/* Column 4: Current ROI */}
@@ -4488,17 +4571,41 @@ export default function ExcelEmiCampaign({
                     Paces requests to prevent WhatsApp rate limits &amp; carrier blocking
                   </p>
 
+                  {multiTemplateMode && selectedTemplateIds.length > 1 && (
+                    <div className="pt-2 border-t border-[#E5E5E5]">
+                      <label className="flex items-center gap-2 text-xs font-bold text-[#2E2E2E] select-none cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={parallelPerTemplate}
+                          onChange={(e) => setParallelPerTemplate(e.target.checked)}
+                          className="w-4 h-4 accent-[#FF5A00]"
+                        />
+                        Run one thread per template, in parallel
+                      </label>
+                      <p className="text-[11px] text-[#737373] mt-1">
+                        {parallelPerTemplate
+                          ? `Spins up ${selectedTemplateIds.length} concurrent lanes — one per selected template — each sending its own rows in order. Overrides the generic "Send in parallel" setting below.`
+                          : "Instead of one shared queue, give each selected template its own concurrent sending lane."}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="pt-2 border-t border-[#E5E5E5]">
-                    <label className="flex items-center gap-2 text-xs font-bold text-[#2E2E2E] select-none cursor-pointer">
+                    <label
+                      className={`flex items-center gap-2 text-xs font-bold select-none cursor-pointer ${
+                        useTemplateLanesUi ? "text-[#A3A3A3]" : "text-[#2E2E2E]"
+                      }`}
+                    >
                       <input
                         type="checkbox"
                         checked={parallelMode}
+                        disabled={useTemplateLanesUi}
                         onChange={(e) => setParallelMode(e.target.checked)}
                         className="w-4 h-4 accent-[#FF5A00]"
                       />
                       Send in parallel
                     </label>
-                    {parallelMode && (
+                    {parallelMode && !useTemplateLanesUi && (
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         <input
                           type="number"
@@ -4512,14 +4619,73 @@ export default function ExcelEmiCampaign({
                       </div>
                     )}
                     <p className="text-[11px] text-[#737373] mt-1">
-                      {parallelMode
-                        ? "Fires several requests at once instead of one-by-one. Faster, but more likely to hit WhatsApp/Meta rate limits — keep concurrency modest."
-                        : "Requests are sent one at a time, each waited on before the next."}
+                      {useTemplateLanesUi
+                        ? "Disabled — per-template threads above are already running this batch in parallel."
+                        : parallelMode
+                          ? "Fires several requests at once instead of one-by-one. Faster, but more likely to hit WhatsApp/Meta rate limits — keep concurrency modest."
+                          : "Requests are sent one at a time, each waited on before the next."}
                     </p>
                   </div>
                 </div>
               </div>
             </div>
+
+            {/* Schedule for Later */}
+            {(dispatchStatus === "idle" ||
+              dispatchStatus === "completed" ||
+              dispatchStatus === "aborted") &&
+              !scheduledCountdown && (
+                <div className="p-4 rounded-xl bg-[#FFF8F3] border border-[#D4D4D4] space-y-2.5 shadow-inner">
+                  <label className="flex items-center gap-2 text-xs font-bold text-[#2E2E2E] select-none cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scheduleEnabled}
+                      onChange={(e) => setScheduleEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-[#FF5A00]"
+                    />
+                    <Clock className="w-3.5 h-3.5 text-[#FF5A00]" />
+                    Schedule for later instead of launching now
+                  </label>
+                  {scheduleEnabled && (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <input
+                        type="datetime-local"
+                        value={scheduledAt}
+                        onChange={(e) => setScheduledAt(e.target.value)}
+                        min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+                          .toISOString()
+                          .slice(0, 16)}
+                        className="max-sm:min-h-11 bg-white border border-[#D4D4D4] rounded-lg px-2.5 py-1.5 max-sm:text-base text-xs text-[#2E2E2E] font-mono focus:outline-none focus:border-[#FF5A00] shadow-xs"
+                      />
+                      <p className="text-[11px] text-[#737373]">
+                        Uses your browser&apos;s local time. Keep this tab open until the scheduled time — the countdown runs in this page, not on the server (works on localhost too).
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {/* Pending Scheduled Launch Banner */}
+            {scheduledCountdown && (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3 shadow-inner">
+                <div className="flex items-center gap-2.5">
+                  <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <p className="text-xs font-bold text-amber-800">
+                    Campaign scheduled for {scheduledAt ? new Date(scheduledAt).toLocaleString() : ""} — launching in {scheduledCountdown}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearScheduledLaunch();
+                    setScheduleEnabled(false);
+                  }}
+                  className="max-sm:min-h-11 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white border border-amber-300 hover:border-amber-500 text-amber-800 shrink-0 transition shadow-xs"
+                >
+                  Cancel Schedule
+                </button>
+              </div>
+            )}
 
             {/* Launch / Pause / Resume / Cancel Controls */}
             <div className="flex flex-wrap items-center justify-between gap-4 pt-3.5 border-t border-[#E5E5E5]">
@@ -4527,24 +4693,69 @@ export default function ExcelEmiCampaign({
                 {dispatchStatus === "idle" ||
                   dispatchStatus === "completed" ||
                   dispatchStatus === "aborted" ? (
-                  <button
-                    type="button"
-                    onClick={() => handleStartBatchDispatch()}
-                    className="max-sm:min-h-11 px-6 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#15803D] text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-500/25 transition"
-                  >
-                    <Play className="w-4 h-4 fill-white" />
-                    <span>
-                      Launch Batch Campaign (
-                      {dispatchRange === "count"
-                        ? `${Math.min(customPeopleCount, processedData.length)} People`
-                        : dispatchRange === "range"
-                          ? `${Math.max(0, customRangeEnd - customRangeStart + 1)} People`
-                          : dispatchRange === "test"
-                            ? "10 Test People"
-                            : `${processedData.length.toLocaleString()} People`}
-                      )
-                    </span>
-                  </button>
+                  !scheduledCountdown ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (scheduleEnabled) {
+                          if (!scheduledAt) {
+                            alert("Pick a date & time for the scheduled launch first.");
+                            return;
+                          }
+                          const target = new Date(scheduledAt).getTime();
+                          const delay = target - Date.now();
+                          if (!Number.isFinite(target) || delay <= 0) {
+                            alert("Scheduled time must be in the future.");
+                            return;
+                          }
+                          if (
+                            !window.confirm(
+                              `Schedule this campaign to launch at ${new Date(scheduledAt).toLocaleString()}? Keep this browser tab open until then — the campaign will start automatically.`
+                            )
+                          ) {
+                            return;
+                          }
+                          scheduleTimeoutRef.current = setTimeout(() => {
+                            clearScheduledLaunch();
+                            handleStartBatchDispatch();
+                          }, delay);
+                          scheduleIntervalRef.current = setInterval(() => {
+                            const remaining = target - Date.now();
+                            if (remaining <= 0) {
+                              setScheduledCountdown("starting now…");
+                              return;
+                            }
+                            const h = Math.floor(remaining / 3600000);
+                            const m = Math.floor((remaining % 3600000) / 60000);
+                            const s = Math.floor((remaining % 60000) / 1000);
+                            setScheduledCountdown(
+                              `${h > 0 ? `${h}h ` : ""}${m}m ${s}s`
+                            );
+                          }, 1000);
+                        } else {
+                          handleStartBatchDispatch();
+                        }
+                      }}
+                      className="max-sm:min-h-11 px-6 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#15803D] text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-500/25 transition"
+                    >
+                      {scheduleEnabled ? (
+                        <Clock className="w-4 h-4" />
+                      ) : (
+                        <Play className="w-4 h-4 fill-white" />
+                      )}
+                      <span>
+                        {scheduleEnabled ? "Schedule Batch Campaign (" : "Launch Batch Campaign ("}
+                        {dispatchRange === "count"
+                          ? `${Math.min(customPeopleCount, processedData.length)} People`
+                          : dispatchRange === "range"
+                            ? `${Math.max(0, customRangeEnd - customRangeStart + 1)} People`
+                            : dispatchRange === "test"
+                              ? "10 Test People"
+                              : `${processedData.length.toLocaleString()} People`}
+                        )
+                      </span>
+                    </button>
+                  ) : null
                 ) : dispatchStatus === "running" ? (
                   <button
                     type="button"
