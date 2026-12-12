@@ -625,39 +625,79 @@ export function LeadDetailModal({
                 </div>
               )}
 
-              {lead.sessionActivity && (lead.sessionActivity.pages?.length > 0 || lead.sessionActivity.clicks?.length > 0) && (
-                <div className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-3">
-                  <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-                    <Clock className="w-3.5 h-3.5" /> Browsing session
-                  </h3>
-                  {lead.sessionActivity.referrer && (
-                    <p className="text-xs text-slate-600">
-                      Arrived via <span className="font-semibold text-[#2E2E2E] break-all">{lead.sessionActivity.referrer}</span>
-                    </p>
-                  )}
-                  <ul className="space-y-1.5">
-                    {lead.sessionActivity.pages.slice(-8).map((p, i) => (
-                      <li key={i} className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-700 truncate max-w-[55%]" title={p.path}>
-                          {p.path}
-                        </span>
-                        <span className="text-slate-500 shrink-0">
-                          {fmtDuration(p.leftAt - p.enteredAt)} · {p.maxScrollPct}% scrolled
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  {lead.sessionActivity.pages.length > 8 && (
-                    <p className="text-[11px] text-slate-500">+{lead.sessionActivity.pages.length - 8} more pages</p>
-                  )}
-                  {lead.sessionActivity.clicks.length > 0 && (
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
-                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Clicked</p>
-                      <p className="text-xs text-slate-700 break-words">{lead.sessionActivity.clicks.slice(-10).map((c) => c.label).join(" · ")}</p>
+              {lead.sessionActivity && (lead.sessionActivity.pages?.length > 0 || lead.sessionActivity.clicks?.length > 0) && (() => {
+                const { pages, clicks, referrer } = lead.sessionActivity;
+                const sessionStart = pages[0]?.enteredAt ?? clicks[0]?.at ?? 0;
+                const totalMs = pages.reduce((sum, p) => sum + Math.max(0, p.leftAt - p.enteredAt), 0);
+                const shownPages = pages.slice(-8);
+                const hiddenPages = pages.length - shownPages.length;
+                const shownClicks = clicks.slice(-10);
+                const hiddenClicks = clicks.length - shownClicks.length;
+                return (
+                  <div className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+                        <Clock className="w-3.5 h-3.5" /> Browsing session
+                      </h3>
+                      <span className="text-[11px] text-slate-500 shrink-0">
+                        {pages.length} page{pages.length === 1 ? "" : "s"} · {fmtDuration(totalMs)}
+                        {clicks.length > 0 ? ` · ${clicks.length} click${clicks.length === 1 ? "" : "s"}` : ""}
+                      </span>
                     </div>
-                  )}
-                </div>
-              )}
+                    {referrer && (
+                      <p className="text-xs text-slate-600">
+                        Arrived via <span className="font-semibold text-[#2E2E2E] break-all">{referrer}</span>
+                      </p>
+                    )}
+                    {shownPages.length > 0 && (
+                      <ol className="space-y-2">
+                        {shownPages.map((p, i) => (
+                          <li key={i} className="flex items-start gap-2.5">
+                            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[9px] font-bold text-slate-500">
+                              {hiddenPages + i + 1}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-xs font-medium text-slate-700" title={p.path}>
+                                  {p.path}
+                                </span>
+                                <span className="shrink-0 text-[11px] text-slate-500">{fmtDuration(p.leftAt - p.enteredAt)}</span>
+                              </div>
+                              <div className="mt-1 flex items-center gap-1.5">
+                                <div className="h-1 flex-1 rounded-full bg-slate-100">
+                                  <div
+                                    className="h-1 rounded-full bg-[#FF5A00]/60"
+                                    style={{ width: `${Math.min(100, Math.max(0, p.maxScrollPct))}%` }}
+                                  />
+                                </div>
+                                <span className="shrink-0 text-[10px] text-slate-400">{p.maxScrollPct}% scrolled</span>
+                              </div>
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    {hiddenPages > 0 && <p className="text-[11px] text-slate-500">+{hiddenPages} more pages</p>}
+                    {shownClicks.length > 0 && (
+                      <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Clicked, in order</p>
+                        <ol className="space-y-1.5">
+                          {shownClicks.map((c, i) => (
+                            <li key={i} className="flex items-center gap-2 text-xs text-slate-700">
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF5A00]/50" />
+                              <span className="truncate" title={c.label || c.path}>
+                                {c.label || c.path}
+                              </span>
+                              <span className="ml-auto shrink-0 text-[10px] text-slate-400">+{fmtDuration(c.at - sessionStart)}</span>
+                            </li>
+                          ))}
+                        </ol>
+                        {hiddenClicks > 0 && <p className="text-[11px] text-slate-500">+{hiddenClicks} more clicks</p>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Updates & Activity: the only tab — an attributed, chronological feed */}
